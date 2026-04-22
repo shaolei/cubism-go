@@ -6,6 +6,7 @@ import (
 	"github.com/shaolei/cubism-go/internal/breath"
 	"github.com/shaolei/cubism-go/internal/core"
 	"github.com/shaolei/cubism-go/internal/core/moc"
+	"github.com/shaolei/cubism-go/internal/core/offscreen"
 	"github.com/shaolei/cubism-go/internal/core/parameter"
 	"github.com/shaolei/cubism-go/internal/cubismmodel"
 	"github.com/shaolei/cubism-go/internal/cubismusermodel"
@@ -92,6 +93,28 @@ func (m *Model) GetDrawable(id string) (d Drawable, err error) {
 	}
 	err = fmt.Errorf("Drawable not found: %s", id)
 	return
+}
+
+// Get the offscreens
+func (m *Model) GetOffscreens() []offscreen.Offscreen {
+	infos := m.inner.GetModel().Offscreens()
+	result := make([]offscreen.Offscreen, len(infos))
+	for i, info := range infos {
+		result[i] = offscreen.Offscreen{
+			OwnerPartIndex:  info.OwnerPartIndex,
+			Masks:           info.Masks,
+			BlendMode:       info.BlendMode,
+			MultiplyColor:   info.MultiplyColor,
+			ScreenColor:     info.ScreenColor,
+			Opacity:         info.Opacity,
+			Culling:         info.Culling,
+			InvertedMask:    info.InvertedMask,
+			ConstantFlag:    info.ConstantFlag,
+			RenderTarget:    info.RenderTarget,
+			ParentOffscreen: info.ParentOffscreen,
+		}
+	}
+	return result
 }
 
 // Get the list of hit areas

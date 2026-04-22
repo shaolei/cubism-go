@@ -1,0 +1,322 @@
+//kage:unit pixels
+package main
+
+// Uniform 变量
+var U_baseColor vec4
+var U_multiplyColor vec4
+var U_screenColor vec4
+var U_channelFlag vec4
+var U_hasMask float
+var U_invertMask float
+var U_blendMode float
+
+// 矩阵 Uniform (通过 G0-G3 传递)
+var G0 vec4
+var G1 vec4
+var G2 vec4
+var G3 vec4
+
+// 顶点着色器：返回 (位置, UV, 颜色, custom)
+// custom.xy = 遮罩坐标 (clipPos.xy / clipPos.w)
+// custom.zw = 混合坐标 (NDC * 0.5 + 0.5)
+func Vertex(dst vec2, src vec2, color vec4) (vec4, vec2, vec4, vec4) {
+	pos := vec4(dst, 0, 1)
+	uv := src
+	var custom vec4
+
+	if U_hasMask > 0.5 {
+		clipMatrix := mat4(G0, G1, G2, G3)
+		clipPos := clipMatrix * pos
+		custom.xy = clipPos.xy / clipPos.w
+	} else {
+		custom.xy = uv // 无遮罩时传 UV
+	}
+
+	if U_blendMode > 0.5 {
+		ndc := pos.xy / pos.w
+		custom.zw = ndc*0.5 + 0.5
+	}
+
+	return pos, uv, color, custom
+}
+
+// ---------- 辅助函数（与之前完全相同）----------
+func convertPremultipliedToStraight(col vec4) vec4 {
+	if abs(col.a) < 0.00001 {
+		return vec4(0)
+	}
+	return vec4(col.rgb/col.a, col.a)
+}
+
+func getMax(rgb vec3) float {
+	return max(rgb.r, max(rgb.g, rgb.b))
+}
+func getMin(rgb vec3) float {
+	return min(rgb.r, min(rgb.g, rgb.b))
+}
+func getRange(rgb vec3) float {
+	return getMax(rgb) - getMin(rgb)
+}
+func saturation(rgb vec3) float {
+	return getRange(rgb)
+}
+func luma(rgb vec3) float {
+	const rCoeff = 0.30
+	const gCoeff = 0.59
+	const bCoeff = 0.11
+	return rCoeff*rgb.r + gCoeff*rgb.g + bCoeff*rgb.b
+}
+func clipColor(rgb vec3) vec3 {
+	l := luma(rgb)
+	maxv := getMax(rgb)
+	minv := getMin(rgb)
+	out := rgb
+	if minv < 0.0 {
+		out = l + (out - l) * l / (l - minv)
+	}
+	if maxv > 1.0 {
+		out = l + (out - l) * (1.0 - l) / (maxv - l)
+	}
+	return out
+}
+func setLuma(rgb vec3, targetLuma float) vec3 {
+	return clipColor(rgb + (targetLuma - luma(rgb)))
+}
+func setSaturation(rgb vec3, targetSat float) vec3 {
+	maxv := getMax(rgb)
+	minv := getMin(rgb)
+	medv := rgb.r + rgb.g + rgb.b - maxv - minv
+	var outMax, outMed, outMin float
+	if minv < maxv {
+		outMax = targetSat
+		outMed = (medv - minv) * targetSat / (maxv - minv)
+	} else {
+		outMax = 0.0
+		outMed = 0.0
+	}
+	outMin = 0.0
+	if rgb.r == maxv {
+		if rgb.b < rgb.g {
+			return vec3(outMax, outMed, outMin)
+		}
+		return vec3(outMax, outMin, outMed)
+	} else if rgb.g == maxv {
+		if rgb.r < rgb.b {
+			return vec3(outMin, outMax, outMed)
+		}
+		return vec3(outMed, outMax, outMin)
+	}
+	if rgb.g < rgb.r {
+		return vec3(outMed, outMin, outMax)
+	}
+	return vec3(outMin, outMed, outMax)
+}
+
+func colorBlendNormal(src, dst vec3) vec3    { return src }
+func colorBlendAdd(src, dst vec3) vec3       { return min(src+dst, 1.0) }
+func colorBlendAddGlow(src, dst vec3) vec3   { return src + dst }
+func colorBlendDarken(src, dst vec3) vec3    { return min(src, dst) }
+func colorBlendMultiply(src, dst vec3) vec3  { return src * dst }
+func colorBlendColorBurn(src, dst vec3) vec3 {
+	result := vec3(0.0)
+	for i := 0; i < 3; i++ {
+		if abs(dst[i]-1.0) < 0.000001 {
+			result[i] = 1.0
+		} else if abs(src[i]) < 0.000001 {
+			result[i] = 0.0
+		} else {
+			result[i] = 1.0 - min(1.0, (1.0-dst[i])/src[i])
+		}
+	}
+	return result
+}
+func colorBlendLinearBurn(src, dst vec3) vec3 { return max(vec3(0), src+dst-1.0) }
+func colorBlendLighten(src, dst vec3) vec3    { return max(src, dst) }
+func colorBlendScreen(src, dst vec3) vec3     { return src + dst - src*dst }
+func colorBlendColorDodge(src, dst vec3) vec3 {
+	result := vec3(0.0)
+	for i := 0; i < 3; i++ {
+		if dst[i] <= 0.0 {
+			result[i] = 0.0
+		} else if src[i] == 1.0 {
+			result[i] = 1.0
+		} else {
+			result[i] = min(1.0, dst[i]/(1.0-src[i]))
+		}
+	}
+	return result
+}
+func colorBlendOverlay(src, dst vec3) vec3 {
+	result := vec3(0.0)
+	for i := 0; i < 3; i++ {
+		if dst[i] < 0.5 {
+			result[i] = 2.0 * src[i] * dst[i]
+		} else {
+			result[i] = 1.0 - 2.0*(1.0-src[i])*(1.0-dst[i])
+		}
+	}
+	return result
+}
+func colorBlendSoftLight(src, dst vec3) vec3 {
+	result := vec3(0.0)
+	for i := 0; i < 3; i++ {
+		if src[i] <= 0.5 {
+			result[i] = dst[i] - (1.0-2.0*src[i])*dst[i]*(1.0-dst[i])
+		} else if dst[i] <= 0.25 {
+			result[i] = dst[i] + (2.0*src[i]-1.0)*dst[i]*((16.0*dst[i]-12.0)*dst[i]+3.0)
+		} else {
+			result[i] = dst[i] + (2.0*src[i]-1.0)*(sqrt(dst[i])-dst[i])
+		}
+	}
+	return result
+}
+func colorBlendHardLight(src, dst vec3) vec3 {
+	result := vec3(0.0)
+	for i := 0; i < 3; i++ {
+		if src[i] < 0.5 {
+			result[i] = 2.0 * src[i] * dst[i]
+		} else {
+			result[i] = 1.0 - 2.0*(1.0-src[i])*(1.0-dst[i])
+		}
+	}
+	return result
+}
+func colorBlendLinearLight(src, dst vec3) vec3 {
+	result := vec3(0.0)
+	for i := 0; i < 3; i++ {
+		if src[i] < 0.5 {
+			result[i] = max(0.0, 2.0*src[i]+dst[i]-1.0)
+		} else {
+			result[i] = min(1.0, 2.0*(src[i]-0.5)+dst[i])
+		}
+	}
+	return result
+}
+func colorBlendHue(src, dst vec3) vec3 {
+	return setLuma(setSaturation(src, saturation(dst)), luma(dst))
+}
+func colorBlendColor(src, dst vec3) vec3 {
+	return setLuma(src, luma(dst))
+}
+
+func overlapRgba(color, colorSrc, colorDst, param vec3) vec4 {
+	rgb := color*param.x + colorSrc*param.y + colorDst*param.z
+	alpha := param.x + param.y + param.z
+	return vec4(rgb, alpha)
+}
+func alphaBlendOver(col vec3, src, dst vec4) vec4 {
+	param := vec3(src.a*dst.a, src.a*(1.0-dst.a), dst.a*(1.0-src.a))
+	return overlapRgba(col, src.rgb, dst.rgb, param)
+}
+func alphaBlendAtop(col vec3, src, dst vec4) vec4 {
+	param := vec3(src.a*dst.a, 0, dst.a*(1.0-src.a))
+	return overlapRgba(col, src.rgb, dst.rgb, param)
+}
+func alphaBlendOut(col vec3, src, dst vec4) vec4 {
+	param := vec3(0, 0, dst.a*(1.0-src.a))
+	return overlapRgba(col, src.rgb, dst.rgb, param)
+}
+func alphaBlendConjointOver(col vec3, src, dst vec4) vec4 {
+	param := vec3(min(src.a, dst.a), max(src.a-dst.a, 0), max(dst.a-src.a, 0))
+	return overlapRgba(col, src.rgb, dst.rgb, param)
+}
+func alphaBlendDisjointOver(col vec3, src, dst vec4) vec4 {
+	param := vec3(max(src.a+dst.a-1.0, 0), min(src.a, 1.0-dst.a), min(dst.a, 1.0-src.a))
+	return overlapRgba(col, src.rgb, dst.rgb, param)
+}
+
+// ---------- 片段着色器 ----------
+func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
+	texCoord := srcPos
+	blendCoord := custom.zw
+	clipCoord := custom.xy
+
+	// 1. 采样主纹理
+	texColor := imageSrc0At(texCoord)
+
+	// 2. 乘算色/屏幕色
+	texColor.rgb = texColor.rgb * U_multiplyColor.rgb
+	texColor.rgb = texColor.rgb + U_screenColor.rgb - texColor.rgb*U_screenColor.rgb
+
+	// 3. 基础色
+	finalColor := texColor * U_baseColor
+
+	// 4. 遮罩
+	if U_hasMask > 0.5 {
+		maskTex := imageSrc1At(clipCoord)
+		maskVal := dot(maskTex, U_channelFlag)
+		if U_invertMask > 0.5 {
+			maskVal = 1.0 - maskVal
+		}
+		finalColor *= maskVal
+	}
+
+	// 5. 混合模式
+	if U_blendMode > 0.5 {
+		dstColor := imageSrc2At(blendCoord)
+		dstStraight := convertPremultipliedToStraight(dstColor)
+
+		blendModeInt := int(U_blendMode)
+		colorBlendType := blendModeInt >> 16
+		alphaBlendType := blendModeInt & 0xFF
+
+		var blendedRGB vec3
+		if colorBlendType == 0 {
+			blendedRGB = colorBlendNormal(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 1 {
+			blendedRGB = colorBlendAdd(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 2 {
+			blendedRGB = colorBlendAddGlow(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 3 {
+			blendedRGB = colorBlendDarken(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 4 {
+			blendedRGB = colorBlendMultiply(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 5 {
+			blendedRGB = colorBlendColorBurn(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 6 {
+			blendedRGB = colorBlendLinearBurn(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 7 {
+			blendedRGB = colorBlendLighten(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 8 {
+			blendedRGB = colorBlendScreen(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 9 {
+			blendedRGB = colorBlendColorDodge(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 10 {
+			blendedRGB = colorBlendOverlay(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 11 {
+			blendedRGB = colorBlendSoftLight(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 12 {
+			blendedRGB = colorBlendHardLight(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 13 {
+			blendedRGB = colorBlendLinearLight(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 14 {
+			blendedRGB = colorBlendHue(finalColor.rgb, dstStraight.rgb)
+		} else if colorBlendType == 15 {
+			blendedRGB = colorBlendColor(finalColor.rgb, dstStraight.rgb)
+		} else {
+			blendedRGB = finalColor.rgb
+		}
+
+		srcStraight := convertPremultipliedToStraight(finalColor)
+
+		var result vec4
+		if alphaBlendType == 0 {
+			result = alphaBlendOver(blendedRGB, srcStraight, dstStraight)
+		} else if alphaBlendType == 1 {
+			result = alphaBlendAtop(blendedRGB, srcStraight, dstStraight)
+		} else if alphaBlendType == 2 {
+			result = alphaBlendOut(blendedRGB, srcStraight, dstStraight)
+		} else if alphaBlendType == 3 {
+			result = alphaBlendConjointOver(blendedRGB, srcStraight, dstStraight)
+		} else if alphaBlendType == 4 {
+			result = alphaBlendDisjointOver(blendedRGB, srcStraight, dstStraight)
+		} else {
+			result = vec4(blendedRGB, srcStraight.a)
+		}
+		finalColor = result
+	}
+
+	// 6. 预乘输出
+	finalColor.rgb *= finalColor.a
+	return finalColor
+}

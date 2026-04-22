@@ -55,6 +55,27 @@ type Funcs struct {
 	CsmGetDrawableIndices         func(uintptr) uintptr
 	// Version-specific: function to get sorting orders (render orders or draw orders)
 	CsmGetDrawableSortOrders func(uintptr) uintptr
+
+	// ===== 混合模式相关 (通过数组获取) =====
+	CsmGetDrawableBlendModes     func(modelPtr uintptr) uintptr // const int*
+	CsmGetDrawableMultiplyColors func(modelPtr uintptr) uintptr // const csmVector4*
+	CsmGetDrawableScreenColors   func(modelPtr uintptr) uintptr // const csmVector4*
+
+	// ===== Offscreen 相关 =====
+	CsmGetOffscreenCount          func(modelPtr uintptr) int32
+	CsmGetOffscreenOwnerIndices   func(modelPtr uintptr) uintptr // const int*
+	CsmGetOffscreenMaskCounts     func(modelPtr uintptr) uintptr // const int*
+	CsmGetOffscreenMasks          func(modelPtr uintptr) uintptr // const int**
+	CsmGetOffscreenBlendModes     func(modelPtr uintptr) uintptr // const int*
+	CsmGetOffscreenMultiplyColors func(modelPtr uintptr) uintptr // const csmVector4*
+	CsmGetOffscreenScreenColors   func(modelPtr uintptr) uintptr // const csmVector4*
+	CsmGetOffscreenOpacities      func(modelPtr uintptr) uintptr // const float*
+	CsmGetOffscreenConstantFlags  func(modelPtr uintptr) uintptr // const csmFlags*
+	CsmGetOffscreenInvertedMask   func(modelPtr uintptr, offscreenIndex int32) int32
+
+	// 新增：父子关系 API
+	CsmGetDrawableParentPartIndices func(modelPtr uintptr) uintptr // const int*
+	CsmGetPartParentPartIndices     func(modelPtr uintptr) uintptr // const int*
 }
 
 // RegisterCommonFuncs registers all function pointers that are shared across versions.
@@ -90,6 +111,23 @@ func RegisterCommonFuncs(f *Funcs, lib uintptr) {
 	purego.RegisterLibFunc(&f.CsmGetDrawableVertexUvs, lib, "csmGetDrawableVertexUvs")
 	purego.RegisterLibFunc(&f.CsmGetDrawableIndexCounts, lib, "csmGetDrawableIndexCounts")
 	purego.RegisterLibFunc(&f.CsmGetDrawableIndices, lib, "csmGetDrawableIndices")
+	// 混合模式 (数组形式)
+	purego.RegisterLibFunc(&f.CsmGetDrawableBlendModes, lib, "csmGetDrawableBlendModes")
+	purego.RegisterLibFunc(&f.CsmGetDrawableMultiplyColors, lib, "csmGetDrawableMultiplyColors")
+	purego.RegisterLibFunc(&f.CsmGetDrawableScreenColors, lib, "csmGetDrawableScreenColors")
+	// Offscreen 相关
+	purego.RegisterLibFunc(&f.CsmGetOffscreenCount, lib, "csmGetOffscreenCount")
+	purego.RegisterLibFunc(&f.CsmGetOffscreenOwnerIndices, lib, "csmGetOffscreenOwnerIndices")
+	purego.RegisterLibFunc(&f.CsmGetOffscreenMaskCounts, lib, "csmGetOffscreenMaskCounts")
+	purego.RegisterLibFunc(&f.CsmGetOffscreenMasks, lib, "csmGetOffscreenMasks")
+	purego.RegisterLibFunc(&f.CsmGetOffscreenBlendModes, lib, "csmGetOffscreenBlendModes")
+	purego.RegisterLibFunc(&f.CsmGetOffscreenMultiplyColors, lib, "csmGetOffscreenMultiplyColors")
+	purego.RegisterLibFunc(&f.CsmGetOffscreenScreenColors, lib, "csmGetOffscreenScreenColors")
+	purego.RegisterLibFunc(&f.CsmGetOffscreenOpacities, lib, "csmGetOffscreenOpacities")
+	purego.RegisterLibFunc(&f.CsmGetOffscreenConstantFlags, lib, "csmGetOffscreenConstantFlags")
+
+	purego.RegisterLibFunc(&f.CsmGetDrawableParentPartIndices, lib, "csmGetDrawableParentPartIndices")
+	purego.RegisterLibFunc(&f.CsmGetPartParentPartIndices, lib, "csmGetPartParentPartIndices")
 }
 
 // LoadMoc loads a moc3 file and returns moc.Moc
@@ -458,4 +496,44 @@ func GetCanvasInfo(f *Funcs, modelPtr uintptr) (size drawable.Vector2, origin dr
 func Update(f *Funcs, modelPtr uintptr) {
 	f.CsmResetDrawableDynamicFlags(modelPtr)
 	f.CsmUpdateModel(modelPtr)
+}
+
+// ===== 新增: 混合模式相关 =====
+func CsmGetDrawableBlendModes(f *Funcs, modelPtr uintptr) []int32 {
+	return utils.Int32PtrToSlice(f.CsmGetDrawableBlendModes(modelPtr), f.CsmGetDrawableCount(modelPtr))
+}
+func CsmGetDrawableMultiplyColors(f *Funcs, modelPtr uintptr) [][4]float32 {
+	return utils.Vector4PtrToSlice(f.CsmGetDrawableMultiplyColors(modelPtr), f.CsmGetDrawableCount(modelPtr))
+}
+func CsmGetDrawableScreenColors(f *Funcs, modelPtr uintptr) [][4]float32 {
+	return utils.Vector4PtrToSlice(f.CsmGetDrawableScreenColors(modelPtr), f.CsmGetDrawableCount(modelPtr))
+}
+
+// ===== 新增: Offscreen 相关 =====
+func CsmGetOffscreenCount(f *Funcs, modelPtr uintptr) int32 {
+	return f.CsmGetOffscreenCount(modelPtr)
+}
+func CsmGetOffscreenOwnerIndices(f *Funcs, modelPtr uintptr) []int32 {
+	return utils.Int32PtrToSlice(f.CsmGetOffscreenOwnerIndices(modelPtr), int(f.CsmGetOffscreenCount(modelPtr)))
+}
+func CsmGetOffscreenMaskCounts(f *Funcs, modelPtr uintptr) []int32 {
+	return utils.Int32PtrToSlice(f.CsmGetOffscreenMaskCounts(modelPtr), int(f.CsmGetOffscreenCount(modelPtr)))
+}
+func CsmGetOffscreenMasksPtr(f *Funcs, modelPtr uintptr) uintptr {
+	return f.CsmGetOffscreenMasks(modelPtr)
+}
+func CsmGetOffscreenBlendModes(f *Funcs, modelPtr uintptr) []int32 {
+	return utils.Int32PtrToSlice(f.CsmGetOffscreenBlendModes(modelPtr), int(f.CsmGetOffscreenCount(modelPtr)))
+}
+func CsmGetOffscreenMultiplyColors(f *Funcs, modelPtr uintptr) [][4]float32 {
+	return utils.Vector4PtrToSlice(f.CsmGetOffscreenMultiplyColors(modelPtr), int(f.CsmGetOffscreenCount(modelPtr)))
+}
+func CsmGetOffscreenScreenColors(f *Funcs, modelPtr uintptr) [][4]float32 {
+	return utils.Vector4PtrToSlice(f.CsmGetOffscreenScreenColors(modelPtr), int(f.CsmGetOffscreenCount(modelPtr)))
+}
+func CsmGetOffscreenOpacities(f *Funcs, modelPtr uintptr) []float32 {
+	return utils.Float32PtrToSlice(f.CsmGetOffscreenOpacities(modelPtr), int(f.CsmGetOffscreenCount(modelPtr)))
+}
+func CsmGetOffscreenConstantFlags(f *Funcs, modelPtr uintptr) []uint8 {
+	return utils.Uint8PtrToSlice(f.CsmGetOffscreenConstantFlags(modelPtr), int(f.CsmGetOffscreenCount(modelPtr)))
 }

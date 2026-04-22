@@ -236,6 +236,8 @@ func (c *Cubism) LoadModel(path string) (m *Model, err error) {
 		pm.SetIdManager(idManager)
 		userModel.SetPoseManager(pm)
 	}
+	// 加载静态渲染数据
+	userModel.LoadStaticData()
 
 	// Create the public Model (facade)
 	m = &Model{

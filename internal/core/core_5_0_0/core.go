@@ -1,11 +1,14 @@
 package core
 
 import (
+	"unsafe"
+
+	"github.com/ebitengine/purego"
 	"github.com/shaolei/cubism-go/internal/core/base"
 	"github.com/shaolei/cubism-go/internal/core/drawable"
 	"github.com/shaolei/cubism-go/internal/core/moc"
 	"github.com/shaolei/cubism-go/internal/core/parameter"
-	"github.com/ebitengine/purego"
+	"github.com/shaolei/cubism-go/internal/utils"
 )
 
 // Core implements the Cubism Core API for version 5.x.
@@ -119,4 +122,95 @@ func (c *Core) GetCanvasInfo(modelPtr uintptr) (drawable.Vector2, drawable.Vecto
 
 func (c *Core) Update(modelPtr uintptr) {
 	base.Update(&c.funcs, modelPtr)
+}
+
+// ===== 新增: 混合模式相关 =====
+func (c *Core) GetDrawableBlendModes(modelPtr uintptr) []int32 {
+	return base.CsmGetDrawableBlendModes(&c.funcs, modelPtr)
+}
+func (c *Core) GetDrawableMultiplyColors(modelPtr uintptr) [][4]float32 {
+	return base.CsmGetDrawableMultiplyColors(&c.funcs, modelPtr)
+}
+func (c *Core) GetDrawableScreenColors(modelPtr uintptr) [][4]float32 {
+	return base.CsmGetDrawableScreenColors(&c.funcs, modelPtr)
+}
+
+// ===== 新增: Offscreen 相关 =====
+func (c *Core) GetOffscreenCount(modelPtr uintptr) int32 {
+	return base.CsmGetOffscreenCount(&c.funcs, modelPtr)
+}
+func (c *Core) GetOffscreenOwnerIndices(modelPtr uintptr) []int32 {
+	return base.CsmGetOffscreenOwnerIndices(&c.funcs, modelPtr)
+}
+func (c *Core) GetOffscreenMaskCounts(modelPtr uintptr) []int32 {
+	return base.CsmGetOffscreenMaskCounts(&c.funcs, modelPtr)
+}
+func (c *Core) GetOffscreenMasksPtr(modelPtr uintptr) uintptr {
+	return base.CsmGetOffscreenMasksPtr(&c.funcs, modelPtr)
+}
+func (c *Core) GetOffscreenBlendModes(modelPtr uintptr) []int32 {
+	return base.CsmGetOffscreenBlendModes(&c.funcs, modelPtr)
+}
+func (c *Core) GetOffscreenMultiplyColors(modelPtr uintptr) [][4]float32 {
+	return base.CsmGetOffscreenMultiplyColors(&c.funcs, modelPtr)
+}
+func (c *Core) GetOffscreenScreenColors(modelPtr uintptr) [][4]float32 {
+	return base.CsmGetOffscreenScreenColors(&c.funcs, modelPtr)
+}
+func (c *Core) GetOffscreenOpacities(modelPtr uintptr) []float32 {
+	return base.CsmGetOffscreenOpacities(&c.funcs, modelPtr)
+}
+func (c *Core) GetOffscreenConstantFlags(modelPtr uintptr) []uint8 {
+	return base.CsmGetOffscreenConstantFlags(&c.funcs, modelPtr)
+}
+
+// GetOffscreenMasksByIndex 从 const csmInt32** 中获取指定索引的遮罩数组
+// ptr: csmGetOffscreenMasks 返回的二级指针
+// index: offscreen 索引
+// count: 该 offscreen 的遮罩数量
+func (c *Core) GetOffscreenMasksByIndex(ptr uintptr, index int, count int) []int32 {
+	if ptr == 0 || count <= 0 {
+		return nil
+	}
+	// 二级指针解引用
+	ptrToArray := *(*uintptr)(unsafe.Pointer(ptr + uintptr(index)*unsafe.Sizeof(uintptr(0))))
+	return utils.Int32PtrToSlice(ptrToArray, count)
+}
+
+// GetDrawableParentPartIndices 返回所有 Drawable 的父 Part 索引数组
+func (c *Core) GetDrawableParentPartIndices(modelPtr uintptr) []int32 {
+	if c.funcs.CsmGetDrawableParentPartIndices == nil {
+		return nil
+	}
+	ptr := c.funcs.CsmGetDrawableParentPartIndices(modelPtr)
+	count := c.funcs.CsmGetDrawableCount(modelPtr)
+	return utils.Int32PtrToSlice(ptr, int(count))
+}
+
+// GetDrawableParentPartIndex 返回指定 Drawable 的父 Part 索引
+func (c *Core) GetDrawableParentPartIndex(modelPtr uintptr, drawableIndex int32) int32 {
+	arr := c.GetDrawableParentPartIndices(modelPtr)
+	if arr == nil || int(drawableIndex) >= len(arr) {
+		return -1
+	}
+	return arr[drawableIndex]
+}
+
+// GetPartParentPartIndices 返回所有 Part 的父 Part 索引数组
+func (c *Core) GetPartParentPartIndices(modelPtr uintptr) []int32 {
+	if c.funcs.CsmGetPartParentPartIndices == nil {
+		return nil
+	}
+	ptr := c.funcs.CsmGetPartParentPartIndices(modelPtr)
+	count := c.funcs.CsmGetPartCount(modelPtr)
+	return utils.Int32PtrToSlice(ptr, int(count))
+}
+
+// GetPartParentPartIndex 返回指定 Part 的父 Part 索引
+func (c *Core) GetPartParentPartIndex(modelPtr uintptr, partIndex int32) int32 {
+	arr := c.GetPartParentPartIndices(modelPtr)
+	if arr == nil || int(partIndex) >= len(arr) {
+		return -1
+	}
+	return arr[partIndex]
 }

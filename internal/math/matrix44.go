@@ -203,6 +203,16 @@ func (m *Matrix44) GetInvert() *Matrix44 {
 	return dst
 }
 
+// Col returns the i-th column of the matrix as a 4-element slice.
+// i must be in range [0,3].
+func (m *Matrix44) Col(i int) []float32 {
+	if i < 0 || i > 3 {
+		return nil
+	}
+	base := i * 4
+	return m.Tr[base : base+4]
+}
+
 // absF returns the absolute value of a float32.
 func absF(x float32) float32 {
 	return float32(math.Abs(float64(x)))
