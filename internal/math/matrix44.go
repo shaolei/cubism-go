@@ -217,3 +217,80 @@ func (m *Matrix44) Col(i int) []float32 {
 func absF(x float32) float32 {
 	return float32(math.Abs(float64(x)))
 }
+
+// Vector2 represents a 2D vector.
+type Vector2 struct {
+	X float32
+	Y float32
+}
+
+// MultiplyVec2 multiplies a 2D vector by the matrix (m * v).
+// For 2D rendering, we treat the vector as (x, y, 0, 1) and only use the X, Y translation parts.
+// Returns a new Vector2 with the transformed coordinates.
+func (m *Matrix44) MultiplyVec2(v Vector2) Vector2 {
+	return Vector2{
+		X: m.Tr[0]*v.X + m.Tr[4]*v.Y + m.Tr[12],
+		Y: m.Tr[1]*v.X + m.Tr[5]*v.Y + m.Tr[13],
+	}
+}
+
+// Vector2 operations for backface culling
+
+// Subtract returns v1 - v2
+func (v Vector2) Subtract(v2 Vector2) Vector2 {
+	return Vector2{
+		X: v.X - v2.X,
+		Y: v.Y - v2.Y,
+	}
+}
+
+// Cross2D returns the 2D cross product (z-component of 3D cross product)
+// This represents the signed area of the parallelogram formed by v1 and v2
+// Positive = counter-clockwise winding, Negative = clockwise winding
+func Cross2D(v1, v2 Vector2) float32 {
+	return v1.X*v2.Y - v1.Y*v2.X
+}
+
+// IsBackface checks if a triangle is backfacing using the 2D cross product method.
+// This is a simplified backface culling for 2D rendering.
+// For a triangle with vertices v0, v1, v2, if the cross product of (v1-v0) and (v2-v0)
+// is negative, the triangle is backfacing (assuming counter-clockwise winding for front faces).
+// In Live2D's left-handed coordinate system with Y-axis up, the view direction is -Z.
+// We check if the cross product z-component is negative (backface).
+func IsBackface(v0, v1, v2 Vector2) bool {
+	edge1 := v1.Subtract(v0)
+	edge2 := v2.Subtract(v0)
+	// Cross product z-component
+	crossZ := Cross2D(edge1, edge2)
+	// In left-handed coords with view at -Z, negative cross = backface
+	return crossZ < 0
+}
+
+// ShouldCullDrawable checks if a drawable should be culled based on its vertices.
+// Returns true if all triangles in the drawable are backfacing.
+// This is used for optimization to skip invisible back-facing drawables.
+// vx, vy: flat arrays of vertex X and Y coordinates
+func ShouldCullDrawable(vx, vy []float32, indices []uint16) bool {
+	if len(indices) < 3 || len(vx) != len(vy) {
+		return false
+	}
+	// Check a sample of triangles (not all for performance)
+	// If most triangles are backfacing, cull the drawable
+	backfaceCount := 0
+	totalChecked := 0
+	// Check every 3rd triangle for performance
+	for i := 0; i < len(indices)-2; i += 3 {
+		v0 := Vector2{X: vx[indices[i]], Y: vy[indices[i]]}
+		v1 := Vector2{X: vx[indices[i+1]], Y: vy[indices[i+1]]}
+		v2 := Vector2{X: vx[indices[i+2]], Y: vy[indices[i+2]]}
+		if IsBackface(v0, v1, v2) {
+			backfaceCount++
+		}
+		totalChecked++
+	}
+	// If more than 80% of triangles are backfacing, cull the drawable
+	if totalChecked == 0 {
+		return false
+	}
+	return float32(backfaceCount)/float32(totalChecked) > 0.8
+}

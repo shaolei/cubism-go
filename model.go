@@ -54,6 +54,11 @@ func (m *Model) GetSortedIndices() []int {
 	return m.inner.GetModel().SortedIndices()
 }
 
+// GetRenderOrders returns the render orders for all objects (drawables + offscreens).
+func (m *Model) GetRenderOrders() []int32 {
+	return m.inner.GetModel().GetRenderOrders()
+}
+
 // Get the drawables
 func (m *Model) GetDrawables() []Drawable {
 	infos := m.inner.GetModel().Drawables()
@@ -69,6 +74,9 @@ func (m *Model) GetDrawables() []Drawable {
 			DynamicFlag:     info.DynamicFlag,
 			Opacity:         info.Opacity,
 			Masks:           info.Masks,
+			BlendMode:       info.BlendMode,
+			MultiplyColor:   info.MultiplyColor,
+			ScreenColor:     info.ScreenColor,
 		}
 	}
 	return result
@@ -88,6 +96,9 @@ func (m *Model) GetDrawable(id string) (d Drawable, err error) {
 			DynamicFlag:     info.DynamicFlag,
 			Opacity:         info.Opacity,
 			Masks:           info.Masks,
+			BlendMode:       info.BlendMode,
+			MultiplyColor:   info.MultiplyColor,
+			ScreenColor:     info.ScreenColor,
 		}
 		return
 	}
@@ -343,6 +354,9 @@ func DrawableFromInfo(info cubismmodel.DrawableInfo) Drawable {
 		DynamicFlag:     info.DynamicFlag,
 		Opacity:         info.Opacity,
 		Masks:           info.Masks,
+		BlendMode:       info.BlendMode,
+		MultiplyColor:   info.MultiplyColor,
+		ScreenColor:     info.ScreenColor,
 	}
 }
 

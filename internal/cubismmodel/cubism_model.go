@@ -318,6 +318,11 @@ func (m *CubismModel) GetSortedDrawableIndices() []int {
 	return m.core.GetSortedDrawableIndices(m.moc.ModelPtr)
 }
 
+// GetRenderOrders returns the render orders for all objects (drawables + offscreens).
+func (m *CubismModel) GetRenderOrders() []int32 {
+	return m.core.GetRenderOrders(m.moc.ModelPtr)
+}
+
 // GetOpacities returns the opacities for all drawables.
 func (m *CubismModel) GetOpacities() []float32 {
 	return m.core.GetOpacities(m.moc.ModelPtr)

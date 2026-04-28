@@ -9,38 +9,58 @@ var U_channelFlag vec4
 var U_hasMask float
 var U_invertMask float
 var U_blendMode float
+var U_maskSize vec2
 
-// 矩阵 Uniform (通过 G0-G3 传递)
+// MVP 矩阵（仅用于混合模式下的 NDC 计算）
+var MVP0 vec4
+var MVP1 vec4
+var MVP2 vec4
+var MVP3 vec4
+
+// 绘制目标表面尺寸（用于混合模式坐标转像素坐标）
+var USurfaceSize vec2
+
+// 矩阵 Uniform (通过 G0-G3 传递，用于遮罩变换)
 var G0 vec4
 var G1 vec4
 var G2 vec4
 var G3 vec4
 
-// 顶点着色器：返回 (位置, UV, 颜色, custom)
-// custom.xy = 遮罩坐标 (clipPos.xy / clipPos.w)
-// custom.zw = 混合坐标 (NDC * 0.5 + 0.5)
+// Vertex 着色器
+// dst = CPU 端计算好的像素坐标（已应用 MVP + NDC → 像素映射）
+// src = 纹理像素坐标
+// color.xy = 原始模型坐标（用于遮罩/混合的辅助计算）
 func Vertex(dst vec2, src vec2, color vec4) (vec4, vec2, vec4, vec4) {
 	pos := vec4(dst, 0, 1)
 	uv := src
+	modelPos := color.xy
 	var custom vec4
 
 	if U_hasMask > 0.5 {
 		clipMatrix := mat4(G0, G1, G2, G3)
-		clipPos := clipMatrix * pos
-		custom.xy = clipPos.xy / clipPos.w
+		clipPos := clipMatrix * vec4(modelPos, 0.0, 1.0)
+		// MatrixForDraw 输出的是 OpenGL 风格 UV（V 轴向上，原点左下）
+		// Ebiten imageSrc1At 使用像素坐标（Y 轴向下，原点左上），需要翻转 V
+		maskUV := clipPos.xy / clipPos.w
+		maskUV.y = 1.0 - maskUV.y
+		custom.xy = maskUV * U_maskSize
 	} else {
-		custom.xy = uv // 无遮罩时传 UV
+		custom.xy = uv
 	}
 
 	if U_blendMode > 0.5 {
-		ndc := pos.xy / pos.w
-		custom.zw = ndc*0.5 + 0.5
+		mvp := mat4(MVP0, MVP1, MVP2, MVP3)
+		ndc := mvp * vec4(modelPos, 0.0, 1.0)
+		// 将 NDC 转成当前绘制目标的像素坐标（用于 imageSrc2At 采样）
+		blendX := (ndc.x + 1.0) * 0.5 * USurfaceSize.x
+		blendY := (1.0 - ndc.y) * 0.5 * USurfaceSize.y
+		custom.zw = vec2(blendX, blendY)
 	}
 
 	return pos, uv, color, custom
 }
 
-// ---------- 辅助函数（与之前完全相同）----------
+// ---------- 辅助函数 ----------
 func convertPremultipliedToStraight(col vec4) vec4 {
 	if abs(col.a) < 0.00001 {
 		return vec4(0)
@@ -253,6 +273,8 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 
 	// 5. 混合模式
 	if U_blendMode > 0.5 {
+		// Ebiten 的纹理采样返回的颜色在概念上是预乘格式
+		// 之前渲染的输出是预乘格式，所以需要转换
 		dstColor := imageSrc2At(blendCoord)
 		dstStraight := convertPremultipliedToStraight(dstColor)
 
@@ -260,44 +282,45 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 		colorBlendType := blendModeInt >> 16
 		alphaBlendType := blendModeInt & 0xFF
 
+		// finalColor 当前是非预乘格式，直接使用
+		srcStraight := finalColor
+
 		var blendedRGB vec3
 		if colorBlendType == 0 {
-			blendedRGB = colorBlendNormal(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendNormal(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 1 {
-			blendedRGB = colorBlendAdd(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendAdd(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 2 {
-			blendedRGB = colorBlendAddGlow(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendAddGlow(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 3 {
-			blendedRGB = colorBlendDarken(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendDarken(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 4 {
-			blendedRGB = colorBlendMultiply(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendMultiply(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 5 {
-			blendedRGB = colorBlendColorBurn(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendColorBurn(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 6 {
-			blendedRGB = colorBlendLinearBurn(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendLinearBurn(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 7 {
-			blendedRGB = colorBlendLighten(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendLighten(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 8 {
-			blendedRGB = colorBlendScreen(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendScreen(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 9 {
-			blendedRGB = colorBlendColorDodge(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendColorDodge(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 10 {
-			blendedRGB = colorBlendOverlay(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendOverlay(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 11 {
-			blendedRGB = colorBlendSoftLight(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendSoftLight(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 12 {
-			blendedRGB = colorBlendHardLight(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendHardLight(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 13 {
-			blendedRGB = colorBlendLinearLight(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendLinearLight(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 14 {
-			blendedRGB = colorBlendHue(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendHue(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 15 {
-			blendedRGB = colorBlendColor(finalColor.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendColor(srcStraight.rgb, dstStraight.rgb)
 		} else {
-			blendedRGB = finalColor.rgb
+			blendedRGB = srcStraight.rgb
 		}
-
-		srcStraight := convertPremultipliedToStraight(finalColor)
 
 		var result vec4
 		if alphaBlendType == 0 {
@@ -316,7 +339,7 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 		finalColor = result
 	}
 
-	// 6. 预乘输出
-	finalColor.rgb *= finalColor.a
+	// Ebiten 的 imageSrc0At 返回的纹理颜色已经是预乘格式
+	// 经过 multiplyColor/screenColor/baseColor/mask 计算后，颜色仍保持预乘状态
 	return finalColor
 }

@@ -17,6 +17,7 @@ type Core interface {
 	LoadMoc(path string) (moc.Moc, error)
 	GetVersion() string
 	GetDynamicFlags(uintptr) []drawable.DynamicFlag
+	ResetDrawableDynamicFlags(uintptr)
 	GetOpacities(uintptr) []float32
 	GetVertexPositions(uintptr) [][]drawable.Vector2
 	GetDrawables(uintptr) []drawable.Drawable
@@ -37,6 +38,7 @@ type Core interface {
 	SetPartOpacityByIndex(uintptr, int, float32)
 	GetPartOpacityByIndex(uintptr, int) float32
 	GetSortedDrawableIndices(uintptr) []int
+	GetRenderOrders(uintptr) []int32
 	GetCanvasInfo(uintptr) (drawable.Vector2, drawable.Vector2, float32)
 	Update(uintptr)
 	// 获取 Drawable 渲染数据数组

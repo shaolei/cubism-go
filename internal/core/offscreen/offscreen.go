@@ -20,12 +20,23 @@ type Offscreen struct {
 }
 
 // 解析 ConstantFlag (与 Drawable 类似)
+// 注意：ConstantFlag 的 bit 布局：
+//   bit 0 (0x01): BlendAdditive
+//   bit 1 (0x02): BlendMultiplicative
+//   bit 2 (0x04): IsDoubleSided (双面渲染)
+//   bit 3 (0x08): IsInvertedMask
+//
+// IsCulling 逻辑：
+//   - IsDoubleSided = true (bit 2 = 1): 双面渲染，culling = false
+//   - IsDoubleSided = false (bit 2 = 0): 单面渲染，culling = true
 func (o *Offscreen) IsCulling() bool {
-	return o.ConstantFlag&0x04 != 0 // csmIsDoubleSided 的反义？Offscreen 的 culling 标志可能不同，需验证
+	return (o.ConstantFlag & 0x04) == 0 // IsDoubleSided=false 时启用 culling
 }
 
+// IsInvertedMask 返回遮罩是否反相
+// bit 3 (0x08): IsInvertedMask
 func (o *Offscreen) IsInvertedMask() bool {
-	return o.ConstantFlag&0x08 != 0
+	return (o.ConstantFlag & 0x08) != 0
 }
 
 // GetParentPartOffscreen 返回父级 Offscreen（需在构建时设置）

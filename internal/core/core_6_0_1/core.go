@@ -36,6 +36,10 @@ func (c *Core) GetDynamicFlags(modelPtr uintptr) []drawable.DynamicFlag {
 	return base.GetDynamicFlags(&c.funcs, modelPtr)
 }
 
+func (c *Core) ResetDrawableDynamicFlags(modelPtr uintptr) {
+	base.ResetDrawableDynamicFlags(&c.funcs, modelPtr)
+}
+
 func (c *Core) GetOpacities(modelPtr uintptr) []float32 {
 	return base.GetOpacities(&c.funcs, modelPtr)
 }
@@ -114,6 +118,10 @@ func (c *Core) GetParameterDefaultValues(modelPtr uintptr) []float32 {
 
 func (c *Core) GetSortedDrawableIndices(modelPtr uintptr) []int {
 	return base.GetSortedDrawableIndices(&c.funcs, modelPtr)
+}
+
+func (c *Core) GetRenderOrders(modelPtr uintptr) []int32 {
+	return base.GetRenderOrders(&c.funcs, modelPtr)
 }
 
 func (c *Core) GetCanvasInfo(modelPtr uintptr) (drawable.Vector2, drawable.Vector2, float32) {

@@ -328,7 +328,7 @@ func (cm *ClippingManager) CreateMatrixForMask(isRightHanded bool, layoutBounds 
 }
 
 // SetupMatrixForHighPrecision 高精度模式下的矩阵计算 (每个遮罩单独计算)
-func (cm *ClippingManager) SetupMatrixForHighPrecision(model *cubismmodel.CubismModel, isRightHanded bool, objectType int, mvp *cubismmath.Matrix44) {
+func (cm *ClippingManager) SetupMatrixForHighPrecision(model *cubismmodel.CubismModel, isRightHanded bool, objectType int, mvp *cubismmath.Matrix44, ppu float32) {
 	usingClipCount := 0
 	for _, ctx := range cm.clippingContextListForMask {
 		cm.CalcClippedTotalBounds(model, ctx, objectType)
@@ -350,7 +350,6 @@ func (cm *ClippingManager) SetupMatrixForHighPrecision(model *cubismmodel.Cubism
 		cm.clearedMaskFlags[i] = false
 	}
 
-	ppu := float32(1.0) // 官方从模型获取 PixelsPerUnit，此处可扩展
 	maskPixelSize := float32(cm.maskBufferSize)
 
 	for _, ctx := range cm.clippingContextListForMask {

@@ -55,6 +55,8 @@ type Funcs struct {
 	CsmGetDrawableIndices         func(uintptr) uintptr
 	// Version-specific: function to get sorting orders (render orders or draw orders)
 	CsmGetDrawableSortOrders func(uintptr) uintptr
+	// csmGetRenderOrders returns render orders for all objects (drawables + offscreens)
+	CsmGetRenderOrders func(modelPtr uintptr) uintptr // const int*
 
 	// ===== 混合模式相关 (通过数组获取) =====
 	CsmGetDrawableBlendModes     func(modelPtr uintptr) uintptr // const int*
@@ -113,6 +115,7 @@ func RegisterCommonFuncs(f *Funcs, lib uintptr) {
 	purego.RegisterLibFunc(&f.CsmGetDrawableIndices, lib, "csmGetDrawableIndices")
 	// 混合模式 (数组形式)
 	purego.RegisterLibFunc(&f.CsmGetDrawableBlendModes, lib, "csmGetDrawableBlendModes")
+	purego.RegisterLibFunc(&f.CsmGetRenderOrders, lib, "csmGetRenderOrders")
 	purego.RegisterLibFunc(&f.CsmGetDrawableMultiplyColors, lib, "csmGetDrawableMultiplyColors")
 	purego.RegisterLibFunc(&f.CsmGetDrawableScreenColors, lib, "csmGetDrawableScreenColors")
 	// Offscreen 相关
@@ -494,8 +497,13 @@ func GetCanvasInfo(f *Funcs, modelPtr uintptr) (size drawable.Vector2, origin dr
 
 // Update updates the model
 func Update(f *Funcs, modelPtr uintptr) {
-	f.CsmResetDrawableDynamicFlags(modelPtr)
 	f.CsmUpdateModel(modelPtr)
+}
+
+// ResetDrawableDynamicFlags resets the dynamic flags after rendering
+// This should be called at the end of each frame to clear the flags
+func ResetDrawableDynamicFlags(f *Funcs, modelPtr uintptr) {
+	f.CsmResetDrawableDynamicFlags(modelPtr)
 }
 
 // ===== 新增: 混合模式相关 =====
@@ -536,4 +544,12 @@ func CsmGetOffscreenOpacities(f *Funcs, modelPtr uintptr) []float32 {
 }
 func CsmGetOffscreenConstantFlags(f *Funcs, modelPtr uintptr) []uint8 {
 	return utils.Uint8PtrToSlice(f.CsmGetOffscreenConstantFlags(modelPtr), int(f.CsmGetOffscreenCount(modelPtr)))
+}
+
+// GetRenderOrders returns the render orders for all objects (drawables + offscreens).
+// The array length is drawableCount + offscreenCount.
+func GetRenderOrders(f *Funcs, modelPtr uintptr) []int32 {
+	count := f.CsmGetDrawableCount(modelPtr) + int(f.CsmGetOffscreenCount(modelPtr))
+	ptr := f.CsmGetRenderOrders(modelPtr)
+	return utils.Int32PtrToSlice(ptr, count)
 }
