@@ -530,29 +530,26 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 func (r *Renderer) renderMaskShape(index int, ctx *ClippingContext) {
 	d := r.drawables[index]
 	tex := r.textureMap[d.Texture]
+	maskSize := float32(r.drawableClippingManager.GetMaskBufferSize())
 
-	// 遮罩绘制需要使用原始模型坐标（而非像素坐标），因为 MatrixForMask
-	// 期望将模型空间直接变换到遮罩纹理的裁剪空间
+	// 在 CPU 端使用 MatrixForMask 将模型坐标变换到遮罩纹理的像素坐标
+	// Ebiten 的 Vertex 函数返回裁剪空间坐标，但我们需要在 CPU 端完成变换
 	verts := make([]ebiten.Vertex, len(d.VertexPositions))
 	for i, p := range d.VertexPositions {
+		// 使用 MatrixForMask 变换模型坐标到 NDC
+		ndcX := ctx.MatrixForMask.Tr[0]*p.X + ctx.MatrixForMask.Tr[4]*p.Y + ctx.MatrixForMask.Tr[12]
+		ndcY := ctx.MatrixForMask.Tr[1]*p.X + ctx.MatrixForMask.Tr[5]*p.Y + ctx.MatrixForMask.Tr[13]
+		// 将 NDC [-1,1] 映射到遮罩纹理像素坐标 [0, maskSize]
+		pixelX := (ndcX + 1.0) * maskSize / 2.0
+		pixelY := (1.0 - ndcY) * maskSize / 2.0 // Y 轴翻转
+
 		verts[i] = ebiten.Vertex{
-			DstX:   p.X,
-			DstY:   p.Y,
+			DstX:   pixelX,
+			DstY:   pixelY,
 			SrcX:   d.VertexUvs[i].X * float32(tex.Bounds().Dx()),
 			SrcY:   (1.0 - d.VertexUvs[i].Y) * float32(tex.Bounds().Dy()),
 			ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1,
 		}
-	}
-
-	maskSize := float32(r.drawableClippingManager.GetMaskBufferSize())
-
-	// 计算布局边界的 NDC 坐标，对应官方 SDK 中 u_baseColor 的赋值
-	layout := ctx.LayoutBounds
-	baseColor := []float32{
-		layout.X*2.0 - 1.0,
-		layout.Y*2.0 - 1.0,
-		(layout.X + layout.Width)*2.0 - 1.0,
-		(layout.Y + layout.Height)*2.0 - 1.0,
 	}
 
 	op := &ebiten.DrawTrianglesShaderOptions{}
@@ -564,14 +561,7 @@ func (r *Renderer) renderMaskShape(index int, ctx *ClippingContext) {
 			r.drawableClippingManager.GetChannelFlagAsColor(ctx.LayoutChannelIndex).B,
 			r.drawableClippingManager.GetChannelFlagAsColor(ctx.LayoutChannelIndex).A,
 		},
-		"U_baseColor":  baseColor,
-		"USurfaceSize": []float32{maskSize, maskSize},
 	}
-	// 传递 MatrixForMask 的四列
-	op.Uniforms["G0"] = ctx.MatrixForMask.Col(0)
-	op.Uniforms["G1"] = ctx.MatrixForMask.Col(1)
-	op.Uniforms["G2"] = ctx.MatrixForMask.Col(2)
-	op.Uniforms["G3"] = ctx.MatrixForMask.Col(3)
 
 	// 官方 SetupMask 使用 GL_ZERO / GL_ONE_MINUS_SRC_COLOR 混合
 	op.Blend = ebiten.Blend{

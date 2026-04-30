@@ -2,46 +2,18 @@
 package main
 
 // 遮罩生成专用着色器，对应官方 SDK 的 SetupMask shader
-// 输入顶点使用原始模型坐标（非像素坐标）
+// 顶点坐标已在 CPU 端通过 MatrixForMask 预计算为遮罩纹理像素坐标
+// 使用 Ebiten 默认顶点变换（像素坐标 → 裁剪空间）
 
 var U_channelFlag vec4
-var U_baseColor vec4
-var USurfaceSize vec2
 
-// MatrixForMask 的四列（用于将模型坐标变换到裁剪空间）
-var G0 vec4
-var G1 vec4
-var G2 vec4
-var G3 vec4
-
-func Vertex(dst vec2, src vec2, color vec4) (vec4, vec2, vec4, vec4) {
-	clipMatrix := mat4(G0, G1, G2, G3)
-	ndc := clipMatrix * vec4(dst, 0.0, 1.0)
-
-	// Ebiten 的 DrawTrianglesShader 会自动将返回的像素坐标再投影到 NDC。
-	// 为了与官方行为一致（Vertex 直接输出裁剪空间坐标），
-	// 这里将 NDC 逆映射回像素坐标，让 Ebiten 的自动投影恰好还原为原始 NDC。
-	// 映射基于主渲染器 CPU 端使用的相同公式：
-	//   pixel = (ndc + 1) * size / 2   (x)
-	//   pixel = (1 - ndc) * size / 2   (y，因为 Live2D Y 向上，Ebiten 像素 Y 向下)
-	pixelX := (ndc.x + 1.0) * USurfaceSize.x / 2.0
-	pixelY := (1.0 - ndc.y) * USurfaceSize.y / 2.0
-
-	// 将原始 NDC 通过 custom varying 传给 Fragment，用于 isInside 判断
-	return vec4(pixelX, pixelY, 0, 1), src, color, ndc
-}
-
-func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
 	texColor := imageSrc0At(srcPos)
-	myPos := custom
 
-	// isInside 检查：myPos 是否在 U_baseColor 指定的布局边界内
-	// U_baseColor = [layoutMinX, layoutMinY, layoutMaxX, layoutMaxY] (NDC 空间)
-	isInside := step(U_baseColor.x, myPos.x/myPos.w) *
-		step(U_baseColor.y, myPos.y/myPos.w) *
-		step(myPos.x/myPos.w, U_baseColor.z) *
-		step(myPos.y/myPos.w, U_baseColor.w)
-
-	// 输出：通道色 * 纹理 alpha * isInside
-	return U_channelFlag * texColor.a * isInside
+	// 输出：通道色 * 纹理 alpha
+	// 混合模式 GL_ZERO / GL_ONE_MINUS_SRC_COLOR 会将此输出与背景合成
+	// 背景为白色 (1,1,1,1)，所以：
+	// - 有纹理的地方：output = bg * (1 - channelColor * alpha) = 遮罩区域
+	// - 无纹理的地方：output = bg * (1 - 0) = 白色（未遮罩）
+	return U_channelFlag * texColor.a
 }

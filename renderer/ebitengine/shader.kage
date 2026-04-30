@@ -262,9 +262,11 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 	finalColor := texColor * U_baseColor
 
 	// 4. 遮罩
+	// 遮罩纹理中：0 = 遮罩形状区域（被裁剪），1 = 外部区域
+	// 官方 SDK 使用 (1.0 - maskTex) 反转，使得遮罩形状内可见
 	if U_hasMask > 0.5 {
 		maskTex := imageSrc1At(clipCoord)
-		maskVal := dot(maskTex, U_channelFlag)
+		maskVal := dot(1.0 - maskTex, U_channelFlag)
 		if U_invertMask > 0.5 {
 			maskVal = 1.0 - maskVal
 		}
@@ -286,37 +288,48 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 		srcStraight := finalColor
 
 		var blendedRGB vec3
+		// 注意：索引必须与 internal/core/drawable/blendmode.go 中的常量一致
+		// Normal=0, AddCompatible=1, MultiplyCompatible=2, Add=3, AddGlow=4,
+		// Darken=5, Multiply=6, ColorBurn=7, LinearBurn=8, Lighten=9,
+		// Screen=10, ColorDodge=11, Overlay=12, SoftLight=13, HardLight=14,
+		// LinearLight=15, Hue=16, Color=17
 		if colorBlendType == 0 {
 			blendedRGB = colorBlendNormal(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 1 {
+			// AddCompatible (旧版兼容)
 			blendedRGB = colorBlendAdd(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 2 {
-			blendedRGB = colorBlendAddGlow(srcStraight.rgb, dstStraight.rgb)
-		} else if colorBlendType == 3 {
-			blendedRGB = colorBlendDarken(srcStraight.rgb, dstStraight.rgb)
-		} else if colorBlendType == 4 {
+			// MultiplyCompatible (旧版兼容)
 			blendedRGB = colorBlendMultiply(srcStraight.rgb, dstStraight.rgb)
+		} else if colorBlendType == 3 {
+			blendedRGB = colorBlendAdd(srcStraight.rgb, dstStraight.rgb)
+		} else if colorBlendType == 4 {
+			blendedRGB = colorBlendAddGlow(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 5 {
-			blendedRGB = colorBlendColorBurn(srcStraight.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendDarken(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 6 {
-			blendedRGB = colorBlendLinearBurn(srcStraight.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendMultiply(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 7 {
-			blendedRGB = colorBlendLighten(srcStraight.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendColorBurn(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 8 {
-			blendedRGB = colorBlendScreen(srcStraight.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendLinearBurn(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 9 {
-			blendedRGB = colorBlendColorDodge(srcStraight.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendLighten(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 10 {
-			blendedRGB = colorBlendOverlay(srcStraight.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendScreen(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 11 {
-			blendedRGB = colorBlendSoftLight(srcStraight.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendColorDodge(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 12 {
-			blendedRGB = colorBlendHardLight(srcStraight.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendOverlay(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 13 {
-			blendedRGB = colorBlendLinearLight(srcStraight.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendSoftLight(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 14 {
-			blendedRGB = colorBlendHue(srcStraight.rgb, dstStraight.rgb)
+			blendedRGB = colorBlendHardLight(srcStraight.rgb, dstStraight.rgb)
 		} else if colorBlendType == 15 {
+			blendedRGB = colorBlendLinearLight(srcStraight.rgb, dstStraight.rgb)
+		} else if colorBlendType == 16 {
+			blendedRGB = colorBlendHue(srcStraight.rgb, dstStraight.rgb)
+		} else if colorBlendType == 17 {
 			blendedRGB = colorBlendColor(srcStraight.rgb, dstStraight.rgb)
 		} else {
 			blendedRGB = srcStraight.rgb
