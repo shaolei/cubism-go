@@ -294,13 +294,6 @@ func WithBackground(c color.Color) func(*DrawOption) {
 
 // Draw 执行绘制
 func (r *Renderer) Draw(screen *ebiten.Image, opts ...func(*DrawOption)) {
-	// 双缓冲：填充写纹理为 alpha=1（遮罩内全部可见），
-	// swap 后变为读纹理，解决 Ebiten 延迟渲染导致同一帧内无法读取遮罩的问题
-	for i := 0; i < r.maskBufferCount; i++ {
-		r.maskTexturesWrite[i].Fill(color.RGBA{0, 0, 0, 255})
-	}
-	r.maskTexturesWrite, r.maskTexturesRead = r.maskTexturesRead, r.maskTexturesWrite
-
 	opt := &DrawOption{
 		hidden:     false,
 		scale:      1,
@@ -429,10 +422,7 @@ func (r *Renderer) drawDrawable(index int) {
 		}
 	}
 
-	// 高精度遮罩：绘制遮罩形状
-	if clipCtx != nil && clipCtx.IsUsing {
-		r.renderMaskForDrawable(clipCtx)
-	}
+	// 方案A：遮罩裁剪在 shader 中通过 step() 直接完成，不需要渲染遮罩纹理
 
 	// 绘制 Drawable 本身
 	r.renderDrawableMesh(index, clipCtx)
@@ -468,27 +458,17 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 	tex := r.textureMap[d.Texture]
 	verts := r.vertices[index]
 
-	// 在 CPU 端计算遮罩采样坐标，存入 Custom0/Custom1
-	// 使用 MatrixForMask（与遮罩渲染相同的矩阵），确保采样坐标与渲染坐标一致
+	// 方案A：在 CPU 端用 MatrixForDraw 计算遮罩 UV 坐标，存入 Custom0/Custom1
+	// MatrixForDraw 输出 UV [0,1]，shader 内用 step() 检测边界
 	if clipCtx != nil && clipCtx.IsUsing {
-		maskSize := float32(r.drawableClippingManager.GetMaskBufferSize())
-		maskMat := clipCtx.MatrixForMask
+		drawMat := clipCtx.MatrixForDraw
 		newVerts := make([]ebiten.Vertex, len(verts))
 		copy(newVerts, verts)
 		for j, p := range d.VertexPositions {
-			// 用 MatrixForMask 变换到 NDC（与遮罩渲染一致）
-			ndcX := maskMat.Tr[0]*p.X + maskMat.Tr[4]*p.Y + maskMat.Tr[12]
-			ndcY := maskMat.Tr[1]*p.X + maskMat.Tr[5]*p.Y + maskMat.Tr[13]
-			// NDC [-1,1] 映射到像素坐标 [0, maskSize]，Y 翻转
-			maskU := (ndcX + 1.0) * maskSize / 2.0
-			maskV := (1.0 - ndcY) * maskSize / 2.0
-			// Clamp 到纹理范围，超出部分采样边缘（与 GL_CLAMP_TO_EDGE 行为一致）
-			if maskU < 0 { maskU = 0 }
-			if maskU > maskSize { maskU = maskSize }
-			if maskV < 0 { maskV = 0 }
-			if maskV > maskSize { maskV = maskSize }
-			newVerts[j].Custom0 = maskU
-			newVerts[j].Custom1 = maskV
+			uvX := drawMat.Tr[0]*p.X + drawMat.Tr[4]*p.Y + drawMat.Tr[12]
+			uvY := drawMat.Tr[1]*p.X + drawMat.Tr[5]*p.Y + drawMat.Tr[13]
+			newVerts[j].Custom0 = uvX
+			newVerts[j].Custom1 = uvY
 		}
 		verts = newVerts
 	}
@@ -521,8 +501,6 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 		"G3": []float32{0, 0, 0, 1},
 	}
 	if clipCtx != nil && clipCtx.IsUsing {
-		// 使用双缓冲：采样上一帧渲染的遮罩纹理
-		op.Images[1] = r.getReadableMaskBuffer(clipCtx.BufferIndex)
 		uniforms["U_hasMask"] = float32(1)
 		uniforms["U_invertMask"] = float32(boolToInt(d.ConstantFlag.IsInvertedMask))
 		uniforms["U_channelFlag"] = []float32{
@@ -564,17 +542,16 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 }
 
 // renderMaskShape 绘制单个遮罩形状
-// 使用 DrawTriangles 将遮罩形状渲染到遮罩纹理
-// 遮罩纹理使用 alpha 通道存储遮罩形状：
-//   alpha = 1 表示遮罩形状区域（在遮罩内）
-//   alpha = 0 表示外部区域（在遮罩外）
-// 适配 Ebiten 的 premultiplied alpha 格式
+// 使用 DrawTriangles（立即可读）+ 纯白 1x1 纹理渲染遮罩形状到遮罩纹理
+// 遮罩纹理使用 alpha 通道：alpha=1 遮罩内，alpha=0 遮罩外
 func (r *Renderer) renderMaskShape(index int, ctx *ClippingContext) {
 	d := r.drawables[index]
-	tex := r.textureMap[d.Texture]
 	maskSize := float32(r.drawableClippingManager.GetMaskBufferSize())
 
-	// 在 CPU 端使用 MatrixForMask 将模型坐标变换到遮罩纹理的像素坐标
+	// 纯白 1x1 纹理（alpha=1），避免模型纹理的 alpha 分布问题
+	whiteTex := ebiten.NewImage(1, 1)
+	whiteTex.Fill(color.RGBA{255, 255, 255, 255})
+
 	verts := make([]ebiten.Vertex, len(d.VertexPositions))
 	for i, p := range d.VertexPositions {
 		ndcX := ctx.MatrixForMask.Tr[0]*p.X + ctx.MatrixForMask.Tr[4]*p.Y + ctx.MatrixForMask.Tr[12]
@@ -585,18 +562,14 @@ func (r *Renderer) renderMaskShape(index int, ctx *ClippingContext) {
 		verts[i] = ebiten.Vertex{
 			DstX:   pixelX,
 			DstY:   pixelY,
-			SrcX:   d.VertexUvs[i].X * float32(tex.Bounds().Dx()),
-			SrcY:   (1.0 - d.VertexUvs[i].Y) * float32(tex.Bounds().Dy()),
-			// 使用纹理的 alpha 通道作为遮罩形状
-			// ColorR/G/B = 0, ColorA = 1 → 输出 alpha = texAlpha * 1
+			SrcX:   0, SrcY: 0, // 只采样 1x1 纹理
 			ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1,
 		}
 	}
 
-	op := &ebiten.DrawTrianglesShaderOptions{}
-	op.Images[0] = tex
+	op := &ebiten.DrawTrianglesOptions{}
 	op.Blend = ebiten.BlendSourceOver
-	r.currentFBO.DrawTrianglesShader(verts, d.VertexIndices, r.maskShader, op)
+	r.currentFBO.DrawTriangles(verts, d.VertexIndices, whiteTex, op)
 }
 
 // renderMaskBoundingBox 在遮罩纹理上渲染遮罩形状的包围盒为实心矩形

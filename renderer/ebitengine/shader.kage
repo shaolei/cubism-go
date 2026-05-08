@@ -234,10 +234,14 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 	finalColor := texColor * U_baseColor
 
 	// 4. 遮罩
-	// 遮罩纹理使用 alpha 通道：alpha=1 遮罩内（可见），alpha=0 遮罩外（不可见）
+	// 方案A：shader 内直接判断 UV 是否在 [0,1] 范围内
+	// 不依赖遮罩纹理渲染，完全避开 Ebiten GPU 延迟渲染问题
 	if U_hasMask > 0.5 {
-		maskTex := imageSrc1At(clipCoord)
-		maskVal := maskTex.a
+		// clipCoord 是 MatrixForDraw 变换后的 UV 坐标
+		// 在 [0,1] 范围内 = 遮罩内（可见），范围外 = 遮罩外（不可见）
+		inMask := step(0.0, clipCoord.x) * step(0.0, clipCoord.y) *
+			step(clipCoord.x, 1.0) * step(clipCoord.y, 1.0)
+		maskVal := inMask
 		if U_invertMask > 0.5 {
 			maskVal = 1.0 - maskVal
 		}
