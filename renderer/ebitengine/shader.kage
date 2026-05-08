@@ -20,45 +20,17 @@ var MVP3 vec4
 // 绘制目标表面尺寸（用于混合模式坐标转像素坐标）
 var USurfaceSize vec2
 
-// 矩阵 Uniform (通过 G0-G3 传递，用于遮罩变换)
+// 矩阵 Uniform (保留用于兼容，实际遮罩坐标已在 CPU 端计算)
 var G0 vec4
 var G1 vec4
 var G2 vec4
 var G3 vec4
 
 // Vertex 着色器
-// dst = CPU 端计算好的像素坐标（已应用 MVP + NDC → 像素映射）
-// src = 纹理像素坐标
-// color.xy = 原始模型坐标（用于遮罩/混合的辅助计算）
-func Vertex(dst vec2, src vec2, color vec4) (vec4, vec2, vec4, vec4) {
-	pos := vec4(dst, 0, 1)
-	uv := src
-	modelPos := color.xy
-	var custom vec4
-
-	if U_hasMask > 0.5 {
-		clipMatrix := mat4(G0, G1, G2, G3)
-		clipPos := clipMatrix * vec4(modelPos, 0.0, 1.0)
-		// MatrixForDraw 输出的是 OpenGL 风格 UV（V 轴向上，原点左下）
-		// Ebiten imageSrc1At 使用像素坐标（Y 轴向下，原点左上），需要翻转 V
-		maskUV := clipPos.xy / clipPos.w
-		maskUV.y = 1.0 - maskUV.y
-		custom.xy = maskUV * U_maskSize
-	} else {
-		custom.xy = uv
-	}
-
-	if U_blendMode > 0.5 {
-		mvp := mat4(MVP0, MVP1, MVP2, MVP3)
-		ndc := mvp * vec4(modelPos, 0.0, 1.0)
-		// 将 NDC 转成当前绘制目标的像素坐标（用于 imageSrc2At 采样）
-		blendX := (ndc.x + 1.0) * 0.5 * USurfaceSize.x
-		blendY := (1.0 - ndc.y) * 0.5 * USurfaceSize.y
-		custom.zw = vec2(blendX, blendY)
-	}
-
-	return pos, uv, color, custom
-}
+// Ebiten 始终使用内置 __vertex 作为入口点，用户定义的 Vertex 函数不会被调用
+// 遮罩 UV 和混合坐标在 CPU 端预计算，通过 Custom0/Custom1/Custom2/Custom3 传递
+// __vertex 将 DstX/DstY（像素坐标）通过投影矩阵变换到裁剪空间
+// Fragment 函数通过 custom 参数接收这些值
 
 // ---------- 辅助函数 ----------
 func convertPremultipliedToStraight(col vec4) vec4 {
@@ -249,24 +221,23 @@ func alphaBlendDisjointOver(col vec3, src, dst vec4) vec4 {
 func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 	texCoord := srcPos
 	blendCoord := custom.zw
-	clipCoord := custom.xy
+	clipCoord := custom.xy // CPU 端预计算的遮罩采样坐标
 
-	// 1. 采样主纹理
+	// 1. 采样主纹理（Ebiten 返回预乘 alpha 格式）
 	texColor := imageSrc0At(texCoord)
 
-	// 2. 乘算色/屏幕色
+	// 2. 乘算色/屏幕色（使用 Premultiplied Alpha 版本，与官方 SDK 一致）
 	texColor.rgb = texColor.rgb * U_multiplyColor.rgb
-	texColor.rgb = texColor.rgb + U_screenColor.rgb - texColor.rgb*U_screenColor.rgb
+	texColor.rgb = (texColor.rgb + U_screenColor.rgb * texColor.a) - (texColor.rgb * U_screenColor.rgb)
 
-	// 3. 基础色
+	// 3. 基础色（包含 opacity）
 	finalColor := texColor * U_baseColor
 
 	// 4. 遮罩
-	// 遮罩纹理中：0 = 遮罩形状区域（被裁剪），1 = 外部区域
-	// 官方 SDK 使用 (1.0 - maskTex) 反转，使得遮罩形状内可见
+	// 遮罩纹理使用 alpha 通道：alpha=1 遮罩内（可见），alpha=0 遮罩外（不可见）
 	if U_hasMask > 0.5 {
 		maskTex := imageSrc1At(clipCoord)
-		maskVal := dot(1.0 - maskTex, U_channelFlag)
+		maskVal := maskTex.a
 		if U_invertMask > 0.5 {
 			maskVal = 1.0 - maskVal
 		}
@@ -275,8 +246,8 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 
 	// 5. 混合模式
 	if U_blendMode > 0.5 {
-		// Ebiten 的纹理采样返回的颜色在概念上是预乘格式
-		// 之前渲染的输出是预乘格式，所以需要转换
+		// 与官方 SDK PremultipliedAlphaBlend 版本一致
+		// finalColor 和 dstColor 都是预乘 alpha 格式，需要转换为非预乘再混合
 		dstColor := imageSrc2At(blendCoord)
 		dstStraight := convertPremultipliedToStraight(dstColor)
 
@@ -284,8 +255,8 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 		colorBlendType := blendModeInt >> 16
 		alphaBlendType := blendModeInt & 0xFF
 
-		// finalColor 当前是非预乘格式，直接使用
-		srcStraight := finalColor
+		// 转换为非预乘格式
+		srcStraight := convertPremultipliedToStraight(finalColor)
 
 		var blendedRGB vec3
 		// 注意：索引必须与 internal/core/drawable/blendmode.go 中的常量一致
@@ -352,7 +323,7 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 		finalColor = result
 	}
 
-	// Ebiten 的 imageSrc0At 返回的纹理颜色已经是预乘格式
-	// 经过 multiplyColor/screenColor/baseColor/mask 计算后，颜色仍保持预乘状态
+	// Ebiten 使用预乘 alpha 格式，纹理采样已经是预乘的
+	// 经过 multiplyColor/screenColor/baseColor/mask 计算后，直接返回
 	return finalColor
 }

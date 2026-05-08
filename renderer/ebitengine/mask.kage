@@ -8,12 +8,7 @@ package main
 var U_channelFlag vec4
 
 func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
-	texColor := imageSrc0At(srcPos)
-
-	// 输出：通道色 * 纹理 alpha
-	// 混合模式 GL_ZERO / GL_ONE_MINUS_SRC_COLOR 会将此输出与背景合成
-	// 背景为白色 (1,1,1,1)，所以：
-	// - 有纹理的地方：output = bg * (1 - channelColor * alpha) = 遮罩区域
-	// - 无纹理的地方：output = bg * (1 - 0) = 白色（未遮罩）
-	return U_channelFlag * texColor.a
+	// 忽略纹理 alpha，直接输出 alpha=1
+	// 整个遮罩网格覆盖的区域都标记为遮罩内（可见）
+	return vec4(0, 0, 0, 1)
 }

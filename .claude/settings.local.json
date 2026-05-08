@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(go test *)",
+      "Bash(go build *)",
+      "Bash(go run *)",
+      "Bash(timeout 5 head -100)",
+      "WebFetch(domain:ebitengine.org)",
+      "Bash(xargs grep *)",
+      "Bash(git checkout *)",
+      "Bash(git merge *)",
+      "Bash(git -C \"D:/workspace/github/cubism-go\" stash)",
+      "Bash(git -C \"D:/workspace/github/cubism-go\" merge claude/stoic-ptolemy-cbceda --no-edit)",
+      "Bash(awk '{print $NF}')",
+      "Bash(timeout 15 go run example/main.go)",
+      "Read(//tmp/**)"
+    ]
+  }
+}

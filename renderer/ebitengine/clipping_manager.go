@@ -157,6 +157,7 @@ func (cm *ClippingManager) findSameClip(masks []int32) *ClippingContext {
 }
 
 // CalcClippedTotalBounds 计算被指定遮罩组裁剪的所有对象的模型空间包围盒
+// 同时包含遮罩形状 drawable 的顶点，确保遮罩纹理覆盖遮罩形状和被裁剪对象
 func (cm *ClippingManager) CalcClippedTotalBounds(model *cubismmodel.CubismModel, ctx *ClippingContext, objectType int) {
 	minX, minY := float32(math.MaxFloat32), float32(math.MaxFloat32)
 	maxX, maxY := -float32(math.MaxFloat32), -float32(math.MaxFloat32)
@@ -175,24 +176,32 @@ func (cm *ClippingManager) CalcClippedTotalBounds(model *cubismmodel.CubismModel
 	}
 
 	drawables := model.Drawables()
+
+	// 包含被裁剪 drawable（眼球）的顶点
 	for _, idx := range clippedList {
 		verts := drawables[idx].VertexPositions
 		if len(verts) == 0 {
 			continue
 		}
 		for _, v := range verts {
-			if v.X < minX {
-				minX = v.X
-			}
-			if v.X > maxX {
-				maxX = v.X
-			}
-			if v.Y < minY {
-				minY = v.Y
-			}
-			if v.Y > maxY {
-				maxY = v.Y
-			}
+			if v.X < minX { minX = v.X }
+			if v.X > maxX { maxX = v.X }
+			if v.Y < minY { minY = v.Y }
+			if v.Y > maxY { maxY = v.Y }
+		}
+	}
+
+	// 同时包含遮罩形状 drawable 的顶点，确保遮罩纹理覆盖遮罩形状
+	for _, maskIdx := range ctx.ClippingIdList {
+		verts := drawables[maskIdx].VertexPositions
+		if len(verts) == 0 {
+			continue
+		}
+		for _, v := range verts {
+			if v.X < minX { minX = v.X }
+			if v.X > maxX { maxX = v.X }
+			if v.Y < minY { minY = v.Y }
+			if v.Y > maxY { maxY = v.Y }
 		}
 	}
 
@@ -301,30 +310,45 @@ func (cm *ClippingManager) SetupLayoutBounds(usingClipCount int) {
 }
 
 // CreateMatrixForMask 计算遮罩矩阵
+// 直接手动构建矩阵，避免 Go 左乘与 C++ 右乘的顺序差异
 func (cm *ClippingManager) CreateMatrixForMask(isRightHanded bool, layoutBounds *cubismmath.RectF, scaleX, scaleY float32) {
-	cm.tmpMatrix.LoadIdentity()
-	// 将布局 UV [0,1] 转换到 NDC [-1,1]
-	cm.tmpMatrix.TranslateRelative(-1.0, -1.0)
-	cm.tmpMatrix.ScaleRelative(2.0, 2.0)
+	boundsX := cm.tmpBoundsOnModel.X
+	boundsY := cm.tmpBoundsOnModel.Y
 
-	// 应用布局区域和缩放
-	cm.tmpMatrix.TranslateRelative(layoutBounds.X, layoutBounds.Y)
-	cm.tmpMatrix.ScaleRelative(scaleX, scaleY)
-	cm.tmpMatrix.TranslateRelative(-cm.tmpBoundsOnModel.X, -cm.tmpBoundsOnModel.Y)
-
-	cm.tmpMatrixForMask.SetMatrix(cm.tmpMatrix.GetArray())
-
-	// 用于绘制的矩阵 (考虑右手系)
-	cm.tmpMatrix.LoadIdentity()
-	ySign := float32(1.0)
-	if isRightHanded {
-		ySign = -1.0
+	// MatrixForMask: 模型坐标 → NDC [-1,1]（用于遮罩形状渲染到遮罩纹理）
+	// 公式：ndc = (layout + scale * (model - bounds)) * 2 - 1
+	//      ndc.x = (layout.X + scaleX * (model.X - bounds.X)) * 2 - 1
+	//      ndc.y = (layout.Y + scaleY * (model.Y - bounds.Y)) * 2 - 1
+	sx := scaleX * 2.0
+	sy := scaleY * 2.0
+	tx := (layoutBounds.X - scaleX*boundsX)*2.0 - 1.0
+	ty := (layoutBounds.Y - scaleY*boundsY)*2.0 - 1.0
+	cm.tmpMatrixForMask.Tr = [16]float32{
+		sx, 0, 0, 0,
+		0, sy, 0, 0,
+		0, 0, 1, 0,
+		tx, ty, 0, 1,
 	}
-	cm.tmpMatrix.TranslateRelative(layoutBounds.X, layoutBounds.Y*ySign)
-	cm.tmpMatrix.ScaleRelative(scaleX, scaleY*ySign)
-	cm.tmpMatrix.TranslateRelative(-cm.tmpBoundsOnModel.X, -cm.tmpBoundsOnModel.Y)
 
-	cm.tmpMatrixForDraw.SetMatrix(cm.tmpMatrix.GetArray())
+	// MatrixForDraw: 模型坐标 → UV [0,1]（用于遮罩采样）
+	// 公式：uv = layout + scale * (model - bounds)
+	//      uv.x = layout.X + scaleX * (model.X - bounds.X)
+	//      uv.y = layout.Y + scaleY * (model.Y - bounds.Y)
+	// 注意：MatrixForDraw 输出 UV 坐标（不是 NDC），采样时需要额外转换
+	sx2 := scaleX
+	sy2 := scaleY
+	tx2 := layoutBounds.X - scaleX*boundsX
+	ty2 := layoutBounds.Y - scaleY*boundsY
+	if isRightHanded {
+		sy2 = -sy2
+		ty2 = -ty2
+	}
+	cm.tmpMatrixForDraw.Tr = [16]float32{
+		sx2, 0, 0, 0,
+		0, sy2, 0, 0,
+		0, 0, 1, 0,
+		tx2, ty2, 0, 1,
+	}
 }
 
 // SetupMatrixForHighPrecision 高精度模式下的矩阵计算 (每个遮罩单独计算)

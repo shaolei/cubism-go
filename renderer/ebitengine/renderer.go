@@ -42,10 +42,12 @@ type Renderer struct {
 	shader    *ebiten.Shader
 	maskShader *ebiten.Shader
 
-	// 遮罩管理
+	// 遮罩管理（双缓冲：当前帧写入 writeTextures，采样 readTextures）
 	drawableClippingManager  *ClippingManager
 	offscreenClippingManager *ClippingManager
-	maskTextures             []*ebiten.Image
+	maskTexturesWrite        []*ebiten.Image // 当前帧渲染到的遮罩纹理
+	maskTexturesRead         []*ebiten.Image // 当前帧采样的遮罩纹理（上一帧渲染的）
+	maskBufferCount          int
 
 	// 离屏管理
 	offscreenManager  *OffscreenManager
@@ -112,9 +114,13 @@ func NewRenderer(model *cubism.Model) (r *Renderer, err error) {
 	r.drawableClippingManager = NewClippingManager()
 	r.drawableClippingManager.Initialize(model.GetCubismUserModel(), maskBufferCount, ObjectTypeDrawable)
 	maskSize := r.drawableClippingManager.GetMaskBufferSize()
-	r.maskTextures = make([]*ebiten.Image, maskBufferCount)
+	r.maskBufferCount = maskBufferCount
+	// 双缓冲遮罩纹理：write 用于当前帧渲染，read 用于当前帧采样（上一帧渲染的）
+	r.maskTexturesWrite = make([]*ebiten.Image, maskBufferCount)
+	r.maskTexturesRead = make([]*ebiten.Image, maskBufferCount)
 	for i := 0; i < maskBufferCount; i++ {
-		r.maskTextures[i] = ebiten.NewImage(maskSize, maskSize)
+		r.maskTexturesWrite[i] = ebiten.NewImage(maskSize, maskSize)
+		r.maskTexturesRead[i] = ebiten.NewImage(maskSize, maskSize)
 	}
 
 	r.offscreenClippingManager = NewClippingManager()
@@ -141,6 +147,7 @@ func (r *Renderer) Update() error {
 	r.model.Update(1.0 / float64(ebiten.TPS()))
 	r.drawables = r.model.GetDrawables()
 	r.offscreens = r.model.GetOffscreens()
+
 
 	// 构建混合排序索引（drawable + offscreen），与官方 SDK 一致
 	drawableCount := len(r.drawables)
@@ -287,6 +294,9 @@ func WithBackground(c color.Color) func(*DrawOption) {
 
 // Draw 执行绘制
 func (r *Renderer) Draw(screen *ebiten.Image, opts ...func(*DrawOption)) {
+	// 双缓冲交换：读写纹理互换
+	r.maskTexturesWrite, r.maskTexturesRead = r.maskTexturesRead, r.maskTexturesWrite
+
 	opt := &DrawOption{
 		hidden:     false,
 		scale:      1,
@@ -433,18 +443,20 @@ func (r *Renderer) renderMaskForDrawable(ctx *ClippingContext) {
 	prevFBO := r.currentFBO
 	r.currentFBO = maskTex
 
-	// 多张遮罩可能共享同一张纹理的不同通道，因此每张纹理每帧只清除一次
+	// 多张遮罩可能共享同一张纹理，因此每张纹理每帧只清除一次
 	flags := r.drawableClippingManager.GetClearedMaskFlags()
 	if !flags[ctx.BufferIndex] {
-		maskTex.Fill(color.RGBA{255, 255, 255, 255})
+		// 清除为透明（alpha=0），表示未遮罩区域
+		maskTex.Fill(color.RGBA{0, 0, 0, 0})
 		flags[ctx.BufferIndex] = true
 	}
 
+	// 用实心矩形填充整个布局区域（alpha=1 = 遮罩内）
+	// 这确保遮罩覆盖范围与采样坐标一致
+	r.renderMaskLayoutRect(ctx)
+
+	// 同时渲染遮罩形状（保持与原始遮罩的一致性）
 	for _, maskIdx := range ctx.ClippingIdList {
-		maskDrawable := r.drawables[maskIdx]
-		if !maskDrawable.DynamicFlag.IsVisible {
-			continue
-		}
 		r.renderMaskShape(int(maskIdx), ctx)
 	}
 	r.currentFBO = prevFBO
@@ -455,6 +467,31 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 	d := r.drawables[index]
 	tex := r.textureMap[d.Texture]
 	verts := r.vertices[index]
+
+	// 在 CPU 端计算遮罩采样坐标，存入 Custom0/Custom1
+	// 使用 MatrixForMask（与遮罩渲染相同的矩阵），确保采样坐标与渲染坐标一致
+	if clipCtx != nil && clipCtx.IsUsing {
+		maskSize := float32(r.drawableClippingManager.GetMaskBufferSize())
+		maskMat := clipCtx.MatrixForMask
+		newVerts := make([]ebiten.Vertex, len(verts))
+		copy(newVerts, verts)
+		for j, p := range d.VertexPositions {
+			// 用 MatrixForMask 变换到 NDC（与遮罩渲染一致）
+			ndcX := maskMat.Tr[0]*p.X + maskMat.Tr[4]*p.Y + maskMat.Tr[12]
+			ndcY := maskMat.Tr[1]*p.X + maskMat.Tr[5]*p.Y + maskMat.Tr[13]
+			// NDC [-1,1] 映射到像素坐标 [0, maskSize]，Y 翻转
+			maskU := (ndcX + 1.0) * maskSize / 2.0
+			maskV := (1.0 - ndcY) * maskSize / 2.0
+			// Clamp 到纹理范围，超出部分采样边缘（与 GL_CLAMP_TO_EDGE 行为一致）
+			if maskU < 0 { maskU = 0 }
+			if maskU > maskSize { maskU = maskSize }
+			if maskV < 0 { maskV = 0 }
+			if maskV > maskSize { maskV = maskSize }
+			newVerts[j].Custom0 = maskU
+			newVerts[j].Custom1 = maskV
+		}
+		verts = newVerts
+	}
 
 	op := &ebiten.DrawTrianglesShaderOptions{}
 	op.Images[0] = tex
@@ -484,7 +521,8 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 		"G3": []float32{0, 0, 0, 1},
 	}
 	if clipCtx != nil && clipCtx.IsUsing {
-		op.Images[1] = r.getDrawableMaskBuffer(clipCtx.BufferIndex)
+		// 使用双缓冲：采样上一帧渲染的遮罩纹理
+		op.Images[1] = r.getReadableMaskBuffer(clipCtx.BufferIndex)
 		uniforms["U_hasMask"] = float32(1)
 		uniforms["U_invertMask"] = float32(boolToInt(d.ConstantFlag.IsInvertedMask))
 		uniforms["U_channelFlag"] = []float32{
@@ -526,52 +564,112 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 }
 
 // renderMaskShape 绘制单个遮罩形状
-// 使用独立的 maskShader，与官方 SetupMask shader 行为一致
+// 使用 DrawTriangles 将遮罩形状渲染到遮罩纹理
+// 遮罩纹理使用 alpha 通道存储遮罩形状：
+//   alpha = 1 表示遮罩形状区域（在遮罩内）
+//   alpha = 0 表示外部区域（在遮罩外）
+// 适配 Ebiten 的 premultiplied alpha 格式
 func (r *Renderer) renderMaskShape(index int, ctx *ClippingContext) {
 	d := r.drawables[index]
 	tex := r.textureMap[d.Texture]
 	maskSize := float32(r.drawableClippingManager.GetMaskBufferSize())
 
 	// 在 CPU 端使用 MatrixForMask 将模型坐标变换到遮罩纹理的像素坐标
-	// Ebiten 的 Vertex 函数返回裁剪空间坐标，但我们需要在 CPU 端完成变换
 	verts := make([]ebiten.Vertex, len(d.VertexPositions))
 	for i, p := range d.VertexPositions {
-		// 使用 MatrixForMask 变换模型坐标到 NDC
 		ndcX := ctx.MatrixForMask.Tr[0]*p.X + ctx.MatrixForMask.Tr[4]*p.Y + ctx.MatrixForMask.Tr[12]
 		ndcY := ctx.MatrixForMask.Tr[1]*p.X + ctx.MatrixForMask.Tr[5]*p.Y + ctx.MatrixForMask.Tr[13]
-		// 将 NDC [-1,1] 映射到遮罩纹理像素坐标 [0, maskSize]
 		pixelX := (ndcX + 1.0) * maskSize / 2.0
-		pixelY := (1.0 - ndcY) * maskSize / 2.0 // Y 轴翻转
+		pixelY := (1.0 - ndcY) * maskSize / 2.0
 
 		verts[i] = ebiten.Vertex{
 			DstX:   pixelX,
 			DstY:   pixelY,
 			SrcX:   d.VertexUvs[i].X * float32(tex.Bounds().Dx()),
 			SrcY:   (1.0 - d.VertexUvs[i].Y) * float32(tex.Bounds().Dy()),
-			ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1,
+			// 使用纹理的 alpha 通道作为遮罩形状
+			// ColorR/G/B = 0, ColorA = 1 → 输出 alpha = texAlpha * 1
+			ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1,
 		}
 	}
 
+	// DEBUG: 使用 DrawTrianglesShader + 简单 shader + BlendSourceOver
 	op := &ebiten.DrawTrianglesShaderOptions{}
 	op.Images[0] = tex
-	op.Uniforms = map[string]interface{}{
-		"U_channelFlag": []float32{
-			r.drawableClippingManager.GetChannelFlagAsColor(ctx.LayoutChannelIndex).R,
-			r.drawableClippingManager.GetChannelFlagAsColor(ctx.LayoutChannelIndex).G,
-			r.drawableClippingManager.GetChannelFlagAsColor(ctx.LayoutChannelIndex).B,
-			r.drawableClippingManager.GetChannelFlagAsColor(ctx.LayoutChannelIndex).A,
-		},
-	}
-
-	// 官方 SetupMask 使用 GL_ZERO / GL_ONE_MINUS_SRC_COLOR 混合
-	op.Blend = ebiten.Blend{
-		BlendFactorSourceRGB:        ebiten.BlendFactorZero,
-		BlendFactorDestinationRGB:   ebiten.BlendFactorOneMinusSourceColor,
-		BlendFactorSourceAlpha:      ebiten.BlendFactorZero,
-		BlendFactorDestinationAlpha: ebiten.BlendFactorOneMinusSourceAlpha,
-	}
-
+	op.Blend = ebiten.BlendSourceOver
 	r.currentFBO.DrawTrianglesShader(verts, d.VertexIndices, r.maskShader, op)
+}
+
+// renderMaskBoundingBox 在遮罩纹理上渲染遮罩形状的包围盒为实心矩形
+func (r *Renderer) renderMaskBoundingBox(maskIdx int32, ctx *ClippingContext) {
+	d := r.drawables[maskIdx]
+	maskSize := float32(r.drawableClippingManager.GetMaskBufferSize())
+	maskMat := ctx.MatrixForMask
+
+	// 计算遮罩形状在遮罩纹理上的像素包围盒
+	minX, minY := float32(1e9), float32(1e9)
+	maxX, maxY := float32(-1e9), float32(-1e9)
+	for _, p := range d.VertexPositions {
+		ndcX := maskMat.Tr[0]*p.X + maskMat.Tr[4]*p.Y + maskMat.Tr[12]
+		ndcY := maskMat.Tr[1]*p.X + maskMat.Tr[5]*p.Y + maskMat.Tr[13]
+		px := (ndcX + 1.0) * maskSize / 2.0
+		py := (1.0 - ndcY) * maskSize / 2.0
+		if px < minX { minX = px }
+		if px > maxX { maxX = px }
+		if py < minY { minY = py }
+		if py > maxY { maxY = py }
+	}
+
+	// Clamp 到遮罩纹理范围
+	if minX < 0 { minX = 0 }
+	if minY < 0 { minY = 0 }
+	if maxX > maskSize { maxX = maskSize }
+	if maxY > maskSize { maxY = maskSize }
+
+	// 渲染实心矩形，alpha=1
+	whiteTex := ebiten.NewImage(1, 1)
+	whiteTex.Fill(color.RGBA{0, 0, 0, 255})
+
+	verts := []ebiten.Vertex{
+		{DstX: minX, DstY: minY, SrcX: 0, SrcY: 0, ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1},
+		{DstX: maxX, DstY: minY, SrcX: 1, SrcY: 0, ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1},
+		{DstX: minX, DstY: maxY, SrcX: 0, SrcY: 1, ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1},
+		{DstX: maxX, DstY: maxY, SrcX: 1, SrcY: 1, ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1},
+	}
+	indices := []uint16{0, 1, 2, 2, 1, 3}
+
+	op := &ebiten.DrawTrianglesOptions{}
+	op.Blend = ebiten.BlendSourceOver
+	r.currentFBO.DrawTriangles(verts, indices, whiteTex, op)
+}
+
+// renderMaskLayoutRect 在遮罩纹理上渲染一个实心矩形，覆盖整个布局区域
+// 这确保遮罩纹理在遮罩形状区域内有 alpha=1，使被裁剪的 drawable 在遮罩形状内可见
+func (r *Renderer) renderMaskLayoutRect(ctx *ClippingContext) {
+	maskSize := float32(r.drawableClippingManager.GetMaskBufferSize())
+	layout := ctx.LayoutBounds
+
+	// 布局区域的像素坐标
+	x0 := layout.X * maskSize
+	y0 := (1.0 - layout.Y - layout.Height) * maskSize // Y 翻转
+	x1 := (layout.X + layout.Width) * maskSize
+	y1 := (1.0 - layout.Y) * maskSize
+
+	// 创建一个 1x1 白色纹理作为源
+	whiteTex := ebiten.NewImage(1, 1)
+	whiteTex.Fill(color.RGBA{255, 255, 255, 255})
+
+	verts := []ebiten.Vertex{
+		{DstX: x0, DstY: y0, SrcX: 0, SrcY: 0, ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1},
+		{DstX: x1, DstY: y0, SrcX: 1, SrcY: 0, ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1},
+		{DstX: x0, DstY: y1, SrcX: 0, SrcY: 1, ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1},
+		{DstX: x1, DstY: y1, SrcX: 1, SrcY: 1, ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1},
+	}
+	indices := []uint16{0, 1, 2, 2, 1, 3}
+
+	op := &ebiten.DrawTrianglesOptions{}
+	op.Blend = ebiten.BlendSourceOver
+	r.currentFBO.DrawTriangles(verts, indices, whiteTex, op)
 }
 
 // ========== Offscreen 嵌套渲染 ==========
@@ -714,11 +812,8 @@ func (r *Renderer) renderMaskForOffscreen(ctx *ClippingContext) {
 		flags[ctx.BufferIndex] = true
 	}
 
+	// 始终渲染所有遮罩形状
 	for _, maskIdx := range ctx.ClippingIdList {
-		d := r.drawables[maskIdx]
-		if !d.DynamicFlag.IsVisible {
-			continue
-		}
 		r.renderMaskShape(int(maskIdx), ctx)
 	}
 	r.currentFBO = prevFBO
@@ -802,9 +897,18 @@ func (r *Renderer) renderOffscreenMesh(offscreen *offscreen.Offscreen, clipCtx *
 
 // ========== 辅助方法 ==========
 
+// 获取用于渲染的遮罩纹理（当前帧写入）
 func (r *Renderer) getDrawableMaskBuffer(index int) *ebiten.Image {
-	if index >= 0 && index < len(r.maskTextures) {
-		return r.maskTextures[index]
+	if index >= 0 && index < r.maskBufferCount {
+		return r.maskTexturesWrite[index]
+	}
+	return nil
+}
+
+// 获取用于采样的遮罩纹理（上一帧渲染的，当前帧读取）
+func (r *Renderer) getReadableMaskBuffer(index int) *ebiten.Image {
+	if index >= 0 && index < r.maskBufferCount {
+		return r.maskTexturesRead[index]
 	}
 	return nil
 }
