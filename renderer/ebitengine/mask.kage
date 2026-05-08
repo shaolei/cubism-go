@@ -8,7 +8,5 @@ package main
 var U_channelFlag vec4
 
 func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
-	// 忽略纹理 alpha，直接输出 alpha=1
-	// 整个遮罩网格覆盖的区域都标记为遮罩内（可见）
 	return vec4(0, 0, 0, 1)
 }

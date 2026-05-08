@@ -294,7 +294,11 @@ func WithBackground(c color.Color) func(*DrawOption) {
 
 // Draw 执行绘制
 func (r *Renderer) Draw(screen *ebiten.Image, opts ...func(*DrawOption)) {
-	// 双缓冲交换：读写纹理互换
+	// 双缓冲：填充写纹理为 alpha=1（遮罩内全部可见），
+	// swap 后变为读纹理，解决 Ebiten 延迟渲染导致同一帧内无法读取遮罩的问题
+	for i := 0; i < r.maskBufferCount; i++ {
+		r.maskTexturesWrite[i].Fill(color.RGBA{0, 0, 0, 255})
+	}
 	r.maskTexturesWrite, r.maskTexturesRead = r.maskTexturesRead, r.maskTexturesWrite
 
 	opt := &DrawOption{
@@ -451,11 +455,7 @@ func (r *Renderer) renderMaskForDrawable(ctx *ClippingContext) {
 		flags[ctx.BufferIndex] = true
 	}
 
-	// 用实心矩形填充整个布局区域（alpha=1 = 遮罩内）
-	// 这确保遮罩覆盖范围与采样坐标一致
-	r.renderMaskLayoutRect(ctx)
-
-	// 同时渲染遮罩形状（保持与原始遮罩的一致性）
+	// 渲染遮罩形状到遮罩纹理
 	for _, maskIdx := range ctx.ClippingIdList {
 		r.renderMaskShape(int(maskIdx), ctx)
 	}
@@ -593,7 +593,6 @@ func (r *Renderer) renderMaskShape(index int, ctx *ClippingContext) {
 		}
 	}
 
-	// DEBUG: 使用 DrawTrianglesShader + 简单 shader + BlendSourceOver
 	op := &ebiten.DrawTrianglesShaderOptions{}
 	op.Images[0] = tex
 	op.Blend = ebiten.BlendSourceOver
@@ -641,6 +640,54 @@ func (r *Renderer) renderMaskBoundingBox(maskIdx int32, ctx *ClippingContext) {
 	op := &ebiten.DrawTrianglesOptions{}
 	op.Blend = ebiten.BlendSourceOver
 	r.currentFBO.DrawTriangles(verts, indices, whiteTex, op)
+}
+
+// renderMaskExpandedBounds 用 DrawTriangles（非 shader）渲染扩展包围盒实心矩形
+// DrawTriangles 已验证可在遮罩纹理上工作
+func (r *Renderer) renderMaskExpandedBounds(ctx *ClippingContext) {
+	maskSize := float32(r.drawableClippingManager.GetMaskBufferSize())
+	maskMat := ctx.MatrixForMask
+	bounds := ctx.AllClippedDrawRect
+
+	corners := [][2]float32{
+		{bounds.X, bounds.Y},
+		{bounds.X + bounds.Width, bounds.Y},
+		{bounds.X, bounds.Y + bounds.Height},
+		{bounds.X + bounds.Width, bounds.Y + bounds.Height},
+	}
+	minX, minY := float32(1e9), float32(1e9)
+	maxX, maxY := float32(-1e9), float32(-1e9)
+	for _, c := range corners {
+		ndcX := maskMat.Tr[0]*c[0] + maskMat.Tr[4]*c[1] + maskMat.Tr[12]
+		ndcY := maskMat.Tr[1]*c[0] + maskMat.Tr[5]*c[1] + maskMat.Tr[13]
+		px := (ndcX + 1.0) * maskSize / 2.0
+		py := (1.0 - ndcY) * maskSize / 2.0
+		if px < minX { minX = px }
+		if px > maxX { maxX = px }
+		if py < minY { minY = py }
+		if py > maxY { maxY = py }
+	}
+	if minX < 0 { minX = 0 }
+	if minY < 0 { minY = 0 }
+	if maxX > maskSize { maxX = maskSize }
+	if maxY > maskSize { maxY = maskSize }
+
+	whiteTex := ebiten.NewImage(1, 1)
+	whiteTex.Fill(color.RGBA{0, 0, 0, 255})
+	verts := []ebiten.Vertex{
+		{DstX: minX, DstY: minY, SrcX: 0, SrcY: 0, ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1},
+		{DstX: maxX, DstY: minY, SrcX: 1, SrcY: 0, ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1},
+		{DstX: minX, DstY: maxY, SrcX: 0, SrcY: 1, ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1},
+		{DstX: maxX, DstY: maxY, SrcX: 1, SrcY: 1, ColorR: 0, ColorG: 0, ColorB: 0, ColorA: 1},
+	}
+	op := &ebiten.DrawTrianglesOptions{}
+	op.Blend = ebiten.Blend{
+		BlendFactorSourceRGB:        ebiten.BlendFactorOne,
+		BlendFactorDestinationRGB:   ebiten.BlendFactorZero,
+		BlendFactorSourceAlpha:      ebiten.BlendFactorOne,
+		BlendFactorDestinationAlpha: ebiten.BlendFactorZero,
+	}
+	r.currentFBO.DrawTriangles(verts, []uint16{0, 1, 2, 2, 1, 3}, whiteTex, op)
 }
 
 // renderMaskLayoutRect 在遮罩纹理上渲染一个实心矩形，覆盖整个布局区域
