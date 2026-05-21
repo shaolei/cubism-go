@@ -145,22 +145,39 @@ func (r *Renderer) Update() error {
 	totalCount := drawableCount + offscreenCount
 	if totalCount > 0 {
 		renderOrders := r.model.GetRenderOrders()
-		type orderEntry struct {
-			index       int
-			order       int32
-			isOffscreen bool
-		}
-		entries := make([]orderEntry, totalCount)
-		for i := 0; i < totalCount; i++ {
-			if i < drawableCount {
-				entries[i] = orderEntry{index: i, order: renderOrders[i], isOffscreen: false}
-			} else {
-				entries[i] = orderEntry{index: i - drawableCount, order: renderOrders[i], isOffscreen: true}
+			texKeys := make(map[string]int, len(r.textureMap))
+			for path := range r.textureMap {
+				texKeys[path] = len(texKeys)
 			}
-		}
-		sort.Slice(entries, func(i, j int) bool {
-			return entries[i].order < entries[j].order
-		})
+			type orderEntry struct {
+				index       int
+				order       int32
+				isOffscreen bool
+				texKey      int
+				blendMode   int32
+				hasMask     bool
+			}
+			entries := make([]orderEntry, totalCount)
+			for i := 0; i < totalCount; i++ {
+				if i < drawableCount {
+					d := r.drawables[i]
+					e := orderEntry{index: i, order: renderOrders[i], isOffscreen: false}
+					e.texKey = texKeys[d.Texture]
+					e.blendMode = d.BlendMode
+					e.hasMask = len(d.Masks) > 0
+					entries[i] = e
+				} else {
+					entries[i] = orderEntry{index: i - drawableCount, order: renderOrders[i], isOffscreen: true}
+				}
+			}
+			sort.Slice(entries, func(i, j int) bool {
+				a, b := entries[i], entries[j]
+				if a.order != b.order { return a.order < b.order }
+				if a.texKey != b.texKey { return a.texKey < b.texKey }
+				if a.blendMode != b.blendMode { return a.blendMode < b.blendMode }
+				if a.hasMask != b.hasMask { return !a.hasMask }
+				return false
+			})
 		r.sortedIndices = make([]int, totalCount)
 		for i, e := range entries {
 			if e.isOffscreen {
@@ -176,12 +193,16 @@ func (r *Renderer) Update() error {
 	// 获取动态标志用于增量更新
 	dynamicFlags := r.model.GetCubismModel().GetDynamicFlags()
 
-	// 检查是否需要更新高精度遮罩（当顶点位置变化时需要重新计算）
+	// Per-mask dirty tracking: vertex change marks all contexts dirty
 	vertexPositionsDidChange := false
 	for i := range r.drawables {
 		if dynamicFlags[i].VertexPositionsDidChange {
 			vertexPositionsDidChange = true
 			break
+		if vertexPositionsDidChange {
+			r.drawableClippingManager.MarkAllDirty()
+			r.offscreenClippingManager.MarkAllDirty()
+		}
 		}
 	}
 
