@@ -42,77 +42,81 @@ func (g *Game) Update() (err error) {
 		g.model.SetLookTarget(dragX, dragY)
 	}
 
-	// Hit area detection for click interaction
+	// Hit area detection for click interaction (only when cursor inside window and focused)
 	x, y := ebiten.CursorPosition()
-	if x < 0 || y < 0 || x > g.ow || y > g.oh {
-		return
-	}
-	if !ebiten.IsFocused() {
-		return
-	}
-	hitareas := g.renderer.GetModel().GetHitAreas()
-	hitted := false
-	for _, hitarea := range hitareas {
-		hit, err := g.renderer.IsHit(x, y, hitarea.Id)
-		if err != nil {
-			return err
-		}
-		if hit {
-			hitted = true
-		}
-	}
-	if hitted {
-		ebiten.SetCursorShape(ebiten.CursorShapePointer)
-		if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
-			g.model.StopMotion(g.tapId)
-			g.tapId = g.model.PlayMotion("TapBody", 0, false)
-		}
-	} else if ebiten.CursorShape() == ebiten.CursorShapePointer {
-		ebiten.SetCursorShape(ebiten.CursorShapeDefault)
-	}
-
-	// Expression switching with number keys (1-9 = expression index, 0 = stop)
-	keys := []ebiten.Key{ebiten.Key0, ebiten.Key1, ebiten.Key2, ebiten.Key3, ebiten.Key4, ebiten.Key5, ebiten.Key6, ebiten.Key7, ebiten.Key8, ebiten.Key9}
-	for i, key := range keys {
-		if inpututil.IsKeyJustPressed(key) {
-			if i == 0 {
-				g.model.StopExpression()
-				fmt.Println("Expression stopped")
-			} else if i <= len(g.expressions) {
-				name := g.expressions[i-1]
-				g.model.PlayExpression(name)
-				fmt.Printf("Playing expression [%d]: %s\n", i, name)
+	if x >= 0 && y >= 0 && x <= g.ow && y <= g.oh && ebiten.IsFocused() {
+		hitareas := g.renderer.GetModel().GetHitAreas()
+		hitted := false
+		for _, hitarea := range hitareas {
+			hit, err := g.renderer.IsHit(x, y, hitarea.Id)
+			if err != nil {
+				return err
+			}
+			if hit {
+				hitted = true
 			}
 		}
-	}
-
-	// L key: toggle look/eye-tracking
-	if inpututil.IsKeyJustPressed(ebiten.KeyL) {
-		g.lookEnabled = !g.lookEnabled
-		if g.lookEnabled {
-			fmt.Println("Look tracking enabled")
-		} else {
-			g.model.SetLookTarget(0, 0)
-			fmt.Println("Look tracking disabled (reset to center)")
+		if hitted {
+			ebiten.SetCursorShape(ebiten.CursorShapePointer)
+			if inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft) {
+				g.model.StopMotion(g.tapId)
+				// 随机选择 TapBody 组中的 motion
+				motions := g.model.GetMotions("TapBody")
+				if len(motions) > 0 {
+					idx := g.tapId % len(motions)
+					g.tapId = g.model.PlayMotion("TapBody", idx, false)
+				}
+			}
+		} else if ebiten.CursorShape() == ebiten.CursorShapePointer {
+			ebiten.SetCursorShape(ebiten.CursorShapeDefault)
 		}
 	}
 
-	// B key: toggle breath effect
-	if inpututil.IsKeyJustPressed(ebiten.KeyB) {
-		g.model.EnableBreath()
-		fmt.Println("Breath effect enabled")
-	}
+	// Keyboard controls (always available)
+	if ebiten.IsFocused() {
+		// Expression switching with number keys (1-9 = expression index, 0 = stop)
+		keys := []ebiten.Key{ebiten.Key0, ebiten.Key1, ebiten.Key2, ebiten.Key3, ebiten.Key4, ebiten.Key5, ebiten.Key6, ebiten.Key7, ebiten.Key8, ebiten.Key9}
+		for i, key := range keys {
+			if inpututil.IsKeyJustPressed(key) {
+				if i == 0 {
+					g.model.StopExpression()
+					fmt.Println("Expression stopped")
+				} else if i <= len(g.expressions) {
+					name := g.expressions[i-1]
+					g.model.PlayExpression(name)
+					fmt.Printf("Playing expression [%d]: %s\n", i, name)
+				}
+			}
+		}
 
-	// P key: toggle physics
-	if inpututil.IsKeyJustPressed(ebiten.KeyP) {
-		g.model.DisablePhysics()
-		fmt.Println("Physics disabled (press R to re-enable)")
-	}
+		// L key: toggle look/eye-tracking
+		if inpututil.IsKeyJustPressed(ebiten.KeyL) {
+			g.lookEnabled = !g.lookEnabled
+			if g.lookEnabled {
+				fmt.Println("Look tracking enabled")
+			} else {
+				g.model.SetLookTarget(0, 0)
+				fmt.Println("Look tracking disabled (reset to center)")
+			}
+		}
 
-	// R key: reset physics
-	if inpututil.IsKeyJustPressed(ebiten.KeyR) {
-		g.model.SetPhysicsOptions(0, 1, 0, 0)
-		fmt.Println("Physics reset to default gravity/wind")
+		// B key: toggle breath effect
+		if inpututil.IsKeyJustPressed(ebiten.KeyB) {
+			g.model.EnableBreath()
+			fmt.Println("Breath effect enabled")
+		}
+
+		// P key: toggle physics
+		if inpututil.IsKeyJustPressed(ebiten.KeyP) {
+			g.model.DisablePhysics()
+			fmt.Println("Physics disabled (press R to re-enable)")
+		}
+
+		// R key: reset physics
+		if inpututil.IsKeyJustPressed(ebiten.KeyR) {
+			g.model.SetPhysicsOptions(0, 1, 0, 0)
+			fmt.Println("Physics reset to default gravity/wind")
+		}
 	}
 
 	return
@@ -143,7 +147,7 @@ func (g *Game) Layout(outsideWidth, outsideHeight int) (screenWidth, screenHeigh
 
 func main() {
 	//modelPath := flag.String("model", "example/Resources/Haru/Haru.model3.json", "path to .model3.json file")
-	modelPath := flag.String("model", "example/Resources/河原木桃香 · 标准模式/cat.model3.json", "path to .model3.json file")
+	modelPath := flag.String("model", "example/Resources/Haru/Haru.model3.json", "path to .model3.json file")
 	libPath := flag.String("lib", "example/Live2DCubismCore.dll", "path to Cubism Core library")
 	flag.Parse()
 
@@ -165,25 +169,9 @@ func main() {
 	}
 	fmt.Printf("Model loaded successfully. Drawables: %d, Parameters: %d\n", len(model.GetDrawables()), len(model.GetParameters()))
 
-	// Play idle motion (if available)
+	// Print available motions but don't auto-play
 	motions := model.GetMotionGroups()
-	if len(motions) > 0 {
-		// Try "Idle" first, then fall back to the first available group
-		groupName := ""
-		for _, g := range motions {
-			if g == "Idle" {
-				groupName = g
-				break
-			}
-		}
-		if groupName == "" {
-			groupName = motions[0]
-		}
-		model.PlayMotion(groupName, 0, true)
-		fmt.Printf("Playing motion group: %s\n", groupName)
-	} else {
-		fmt.Println("No motions available for this model")
-	}
+	fmt.Printf("Available motions (%d): %v\n", len(motions), motions)
 
 	// Enable auto blink
 	model.EnableAutoBlink()

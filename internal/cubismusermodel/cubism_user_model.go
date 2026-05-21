@@ -121,7 +121,9 @@ func (u *CubismUserModel) StopMotion(id int) {
 			break
 		}
 	}
-	u.motionManager.Close(id)
+	if u.motionManager != nil {
+		u.motionManager.Close(id)
+	}
 }
 
 // ---- Blink management ----
