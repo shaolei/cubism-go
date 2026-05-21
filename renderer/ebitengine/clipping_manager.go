@@ -21,6 +21,12 @@ const (
 	ClippingMaskMaxCountOnMultiRenderTexture = 32
 )
 
+// ClippingBackend abstracts mask atlas management from the renderer.
+type ClippingBackend interface {
+	GetClipContext(drawableIndex int) *ClippingContext
+	GetClipContextForOffscreen(offscreenIndex int) *ClippingContext
+}
+
 // ClippingManager 管理所有遮罩组的生命周期和纹理布局
 type ClippingManager struct {
 	// 遮罩上下文列表
