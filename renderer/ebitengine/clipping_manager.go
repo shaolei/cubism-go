@@ -21,6 +21,12 @@ const (
 	ClippingMaskMaxCountOnMultiRenderTexture = 32
 )
 
+// ClippingBackend abstracts mask atlas management from the renderer.
+type ClippingBackend interface {
+	GetClipContext(drawableIndex int) *ClippingContext
+	GetClipContextForOffscreen(offscreenIndex int) *ClippingContext
+}
+
 // ClippingManager 管理所有遮罩组的生命周期和纹理布局
 type ClippingManager struct {
 	// 遮罩上下文列表
@@ -351,6 +357,13 @@ func (cm *ClippingManager) CreateMatrixForMask(isRightHanded bool, layoutBounds 
 	}
 }
 
+// MarkAllDirty marks all clipping contexts as needing matrix recalculation.
+func (cm *ClippingManager) MarkAllDirty() {
+	for _, ctx := range cm.clippingContextListForMask {
+		ctx.Dirty = true
+	}
+}
+
 // SetupMatrixForHighPrecision 高精度模式下的矩阵计算 (每个遮罩单独计算)
 func (cm *ClippingManager) SetupMatrixForHighPrecision(model *cubismmodel.CubismModel, isRightHanded bool, objectType int, mvp *cubismmath.Matrix44, ppu float32) {
 	usingClipCount := 0
@@ -377,7 +390,7 @@ func (cm *ClippingManager) SetupMatrixForHighPrecision(model *cubismmodel.Cubism
 	maskPixelSize := float32(cm.maskBufferSize)
 
 	for _, ctx := range cm.clippingContextListForMask {
-		if !ctx.IsUsing {
+		if !ctx.IsUsing || !ctx.Dirty {
 			continue
 		}
 
@@ -408,6 +421,7 @@ func (cm *ClippingManager) SetupMatrixForHighPrecision(model *cubismmodel.Cubism
 		cm.CreateMatrixForMask(isRightHanded, layout, scaleX, scaleY)
 		ctx.MatrixForMask.SetMatrix(cm.tmpMatrixForMask.GetArray())
 		ctx.MatrixForDraw.SetMatrix(cm.tmpMatrixForDraw.GetArray())
+		ctx.Dirty = false
 
 		if objectType == ObjectTypeOffscreen && mvp != nil {
 			invMvp := mvp.GetInvert()
@@ -456,4 +470,22 @@ func (cm *ClippingManager) SetMaskBufferSize(size int) {
 
 func (cm *ClippingManager) GetClearedMaskFlags() []bool {
 	return cm.clearedMaskFlags
+}
+
+// GetClipContext implements ClippingBackend.
+func (cm *ClippingManager) GetClipContext(drawableIndex int) *ClippingContext {
+	list := cm.GetClippingContextListForDraw()
+	if drawableIndex >= 0 && drawableIndex < len(list) {
+		return list[drawableIndex]
+	}
+	return nil
+}
+
+// GetClipContextForOffscreen implements ClippingBackend.
+func (cm *ClippingManager) GetClipContextForOffscreen(offscreenIndex int) *ClippingContext {
+	list := cm.GetClippingContextListForOffscreen()
+	if offscreenIndex >= 0 && offscreenIndex < len(list) {
+		return list[offscreenIndex]
+	}
+	return nil
 }

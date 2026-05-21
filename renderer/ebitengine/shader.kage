@@ -5,11 +5,9 @@ package main
 var U_baseColor vec4
 var U_multiplyColor vec4
 var U_screenColor vec4
-var U_channelFlag vec4
 var U_hasMask float
 var U_invertMask float
 var U_blendMode float
-var U_maskSize vec2
 
 // MVP 矩阵（仅用于混合模式下的 NDC 计算）
 var MVP0 vec4
@@ -20,11 +18,6 @@ var MVP3 vec4
 // 绘制目标表面尺寸（用于混合模式坐标转像素坐标）
 var USurfaceSize vec2
 
-// 矩阵 Uniform (保留用于兼容，实际遮罩坐标已在 CPU 端计算)
-var G0 vec4
-var G1 vec4
-var G2 vec4
-var G3 vec4
 
 // Vertex 着色器
 // Ebiten 始终使用内置 __vertex 作为入口点，用户定义的 Vertex 函数不会被调用

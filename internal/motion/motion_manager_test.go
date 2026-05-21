@@ -72,6 +72,26 @@ func (m *mockCore) GetCanvasInfo(_ uintptr) (drawable.Vector2, drawable.Vector2,
 	return drawable.Vector2{}, drawable.Vector2{}, 0
 }
 func (m *mockCore) Update(_ uintptr) {}
+func (m *mockCore) ResetDrawableDynamicFlags(_ uintptr)                          {}
+func (m *mockCore) GetRenderOrders(_ uintptr) []int32                           { return nil }
+func (m *mockCore) GetDrawableBlendModes(_ uintptr) []int32                     { return nil }
+func (m *mockCore) GetDrawableMultiplyColors(_ uintptr) [][4]float32            { return nil }
+func (m *mockCore) GetDrawableScreenColors(_ uintptr) [][4]float32              { return nil }
+func (m *mockCore) GetOffscreenCount(_ uintptr) int32                           { return 0 }
+func (m *mockCore) GetOffscreenOwnerIndices(_ uintptr) []int32                  { return nil }
+func (m *mockCore) GetOffscreenMaskCounts(_ uintptr) []int32                    { return nil }
+func (m *mockCore) GetOffscreenMasksPtr(_ uintptr) uintptr                      { return 0 }
+func (m *mockCore) GetOffscreenBlendModes(_ uintptr) []int32                    { return nil }
+func (m *mockCore) GetOffscreenMultiplyColors(_ uintptr) [][4]float32           { return nil }
+func (m *mockCore) GetOffscreenScreenColors(_ uintptr) [][4]float32             { return nil }
+func (m *mockCore) GetOffscreenOpacities(_ uintptr) []float32                   { return nil }
+func (m *mockCore) GetOffscreenConstantFlags(_ uintptr) []uint8                 { return nil }
+func (m *mockCore) GetOffscreenMasksByIndex(_ uintptr, _ int, _ int) []int32    { return nil }
+func (m *mockCore) GetDrawableParentPartIndices(_ uintptr) []int32              { return nil }
+func (m *mockCore) GetDrawableParentPartIndex(_ uintptr, _ int32) int32         { return -1 }
+func (m *mockCore) GetPartParentPartIndices(_ uintptr) []int32                  { return nil }
+func (m *mockCore) GetPartParentPartIndex(_ uintptr, _ int32) int32             { return -1 }
+
 
 func TestCubismMotionManagerStart(t *testing.T) {
 	core := newMockMotionCore()
