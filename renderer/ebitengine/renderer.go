@@ -48,7 +48,7 @@ type Renderer struct {
 	vertices [][]ebiten.Vertex
 
 	// 着色器
-	shader    *ebiten.Shader
+	shader *ebiten.Shader
 
 	drawableClippingManager  *ClippingManager
 	offscreenClippingManager *ClippingManager
@@ -58,7 +58,7 @@ type Renderer struct {
 	offscreenTextures map[int]*RenderTarget
 
 	// 渲染状态
-	modelOpacity float32 // cached from model
+	modelOpacity     float32 // cached from model
 	mvpMatrix        *cubismmath.Matrix44
 	sortedIndices    []int
 	currentOffscreen *offscreen.Offscreen
@@ -138,46 +138,53 @@ func (r *Renderer) Update() error {
 	r.drawables = r.model.GetDrawables()
 	r.offscreens = r.model.GetOffscreens()
 
-
 	// 构建混合排序索引（drawable + offscreen），与官方 SDK 一致
 	drawableCount := len(r.drawables)
 	offscreenCount := len(r.offscreens)
 	totalCount := drawableCount + offscreenCount
 	if totalCount > 0 {
 		renderOrders := r.model.GetRenderOrders()
-			texKeys := make(map[string]int, len(r.textureMap))
-			for path := range r.textureMap {
-				texKeys[path] = len(texKeys)
+		texKeys := make(map[string]int, len(r.textureMap))
+		for path := range r.textureMap {
+			texKeys[path] = len(texKeys)
+		}
+		type orderEntry struct {
+			index       int
+			order       int32
+			isOffscreen bool
+			texKey      int
+			blendMode   int32
+			hasMask     bool
+		}
+		entries := make([]orderEntry, totalCount)
+		for i := 0; i < totalCount; i++ {
+			if i < drawableCount {
+				d := r.drawables[i]
+				e := orderEntry{index: i, order: renderOrders[i], isOffscreen: false}
+				e.texKey = texKeys[d.Texture]
+				e.blendMode = d.BlendMode
+				e.hasMask = len(d.Masks) > 0
+				entries[i] = e
+			} else {
+				entries[i] = orderEntry{index: i - drawableCount, order: renderOrders[i], isOffscreen: true}
 			}
-			type orderEntry struct {
-				index       int
-				order       int32
-				isOffscreen bool
-				texKey      int
-				blendMode   int32
-				hasMask     bool
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			a, b := entries[i], entries[j]
+			if a.order != b.order {
+				return a.order < b.order
 			}
-			entries := make([]orderEntry, totalCount)
-			for i := 0; i < totalCount; i++ {
-				if i < drawableCount {
-					d := r.drawables[i]
-					e := orderEntry{index: i, order: renderOrders[i], isOffscreen: false}
-					e.texKey = texKeys[d.Texture]
-					e.blendMode = d.BlendMode
-					e.hasMask = len(d.Masks) > 0
-					entries[i] = e
-				} else {
-					entries[i] = orderEntry{index: i - drawableCount, order: renderOrders[i], isOffscreen: true}
-				}
+			if a.texKey != b.texKey {
+				return a.texKey < b.texKey
 			}
-			sort.Slice(entries, func(i, j int) bool {
-				a, b := entries[i], entries[j]
-				if a.order != b.order { return a.order < b.order }
-				if a.texKey != b.texKey { return a.texKey < b.texKey }
-				if a.blendMode != b.blendMode { return a.blendMode < b.blendMode }
-				if a.hasMask != b.hasMask { return !a.hasMask }
-				return false
-			})
+			if a.blendMode != b.blendMode {
+				return a.blendMode < b.blendMode
+			}
+			if a.hasMask != b.hasMask {
+				return !a.hasMask
+			}
+			return false
+		})
 		r.sortedIndices = make([]int, totalCount)
 		for i, e := range entries {
 			if e.isOffscreen {
@@ -199,13 +206,12 @@ func (r *Renderer) Update() error {
 		if dynamicFlags[i].VertexPositionsDidChange {
 			vertexPositionsDidChange = true
 			break
-		if vertexPositionsDidChange {
-			r.drawableClippingManager.MarkAllDirty()
-			r.offscreenClippingManager.MarkAllDirty()
-		}
 		}
 	}
-
+	if vertexPositionsDidChange {
+		r.drawableClippingManager.MarkAllDirty()
+		r.offscreenClippingManager.MarkAllDirty()
+	}
 	if len(r.drawableClippingManager.GetClippingContextListForMask()) > 0 {
 		r.drawableClippingManager.SetupMatrixForHighPrecision(r.model.GetCubismModel(), false, ObjectTypeDrawable, nil, r.ppu)
 	}
@@ -245,10 +251,10 @@ func (r *Renderer) Update() error {
 				// Live2D Core SDK 的 UV 原点为左下（Y 向上），Ebiten imageSrc0At 原点为左上（Y 向下），需要翻转 V
 				vVal := (1.0 - d.VertexUvs[j].Y) * float32(r.textureMap[d.Texture].Bounds().Dy())
 				v[j] = ebiten.Vertex{
-					DstX:   x,
-					DstY:   y,
-					SrcX:   u,
-					SrcY:   vVal,
+					DstX: x,
+					DstY: y,
+					SrcX: u,
+					SrcY: vVal,
 					// 将原始模型坐标存入 ColorR/G，供 shader 进行遮罩/混合计算
 					ColorR: d.VertexPositions[j].X,
 					ColorG: d.VertexPositions[j].Y,
@@ -437,7 +443,6 @@ func (r *Renderer) drawDrawable(index int) {
 	r.renderDrawableMesh(index, clipCtx)
 }
 
-
 // renderDrawableMesh 绘制 Drawable 网格
 func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 	d := r.drawables[index]
@@ -473,10 +478,10 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 		"U_hasMask":       float32(0),
 		"U_invertMask":    float32(0),
 		// MVP 矩阵（仅用于混合模式坐标计算）
-		"MVP0": r.mvpMatrix.Col(0),
-		"MVP1": r.mvpMatrix.Col(1),
-		"MVP2": r.mvpMatrix.Col(2),
-		"MVP3": r.mvpMatrix.Col(3),
+		"MVP0":         r.mvpMatrix.Col(0),
+		"MVP1":         r.mvpMatrix.Col(1),
+		"MVP2":         r.mvpMatrix.Col(2),
+		"MVP3":         r.mvpMatrix.Col(3),
 		"USurfaceSize": []float32{surfaceW, surfaceH},
 		// 矩阵 Uniform 也要设置默认值（即使不用遮罩也要传，避免未定义行为）
 	}
@@ -484,7 +489,7 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 		uniforms["U_hasMask"] = float32(1)
 		uniforms["U_invertMask"] = float32(boolToInt(d.ConstantFlag.IsInvertedMask))
 	}
-		// 混合模式
+	// 混合模式
 	colorBlend := d.BlendMode & 0xFF
 	alphaBlend := (d.BlendMode >> 8) & 0xFF
 	blendModeEncoded := (colorBlend << 16) | alphaBlend
@@ -628,7 +633,6 @@ func (r *Renderer) drawOffscreen(offscreen *offscreen.Offscreen) {
 	r.renderOffscreenMesh(offscreen, clipCtx)
 }
 
-
 // renderOffscreenMesh 将离屏纹理绘制到父目标
 func (r *Renderer) renderOffscreenMesh(offscreen *offscreen.Offscreen, clipCtx *ClippingContext) {
 	rt := r.offscreenTextures[offscreen.Index]
@@ -686,7 +690,7 @@ func (r *Renderer) renderOffscreenMesh(offscreen *offscreen.Offscreen, clipCtx *
 		uniforms["U_hasMask"] = float32(1)
 		uniforms["U_invertMask"] = float32(boolToInt(offscreen.IsInvertedMask()))
 	}
-		colorBlend := offscreen.BlendMode & 0xFF
+	colorBlend := offscreen.BlendMode & 0xFF
 	alphaBlend := (offscreen.BlendMode >> 8) & 0xFF
 	blendModeEncoded := (colorBlend << 16) | alphaBlend
 	uniforms["U_blendMode"] = float32(blendModeEncoded)
@@ -698,7 +702,6 @@ func (r *Renderer) renderOffscreenMesh(offscreen *offscreen.Offscreen, clipCtx *
 }
 
 // ========== 辅助方法 ==========
-
 
 func boolToInt(b bool) int {
 	if b {
