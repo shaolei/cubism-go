@@ -142,57 +142,39 @@ func (r *Renderer) Update() error {
 	drawableCount := len(r.drawables)
 	offscreenCount := len(r.offscreens)
 	totalCount := drawableCount + offscreenCount
-	if totalCount > 0 {
-		renderOrders := r.model.GetRenderOrders()
-		texKeys := make(map[string]int, len(r.textureMap))
-		for path := range r.textureMap {
-			texKeys[path] = len(texKeys)
-		}
-		type orderEntry struct {
-			index       int
-			order       int32
-			isOffscreen bool
-			texKey      int
-			blendMode   int32
-			hasMask     bool
-		}
-		entries := make([]orderEntry, totalCount)
-		for i := 0; i < totalCount; i++ {
-			if i < drawableCount {
-				d := r.drawables[i]
-				e := orderEntry{index: i, order: renderOrders[i], isOffscreen: false}
-				e.texKey = texKeys[d.Texture]
-				e.blendMode = d.BlendMode
-				e.hasMask = len(d.Masks) > 0
-				entries[i] = e
-			} else {
-				entries[i] = orderEntry{index: i - drawableCount, order: renderOrders[i], isOffscreen: true}
+		if totalCount > 0 {
+			renderOrders := r.model.GetRenderOrders()
+			type orderEntry struct {
+				index       int
+				order       int32
+				isOffscreen bool
 			}
-		}
-		sort.Slice(entries, func(i, j int) bool {
-			a, b := entries[i], entries[j]
-			if a.order != b.order {
-				return a.order < b.order
+			entries := make([]orderEntry, totalCount)
+			for i := 0; i < totalCount; i++ {
+				if i < drawableCount {
+					entries[i] = orderEntry{index: i, order: renderOrders[i], isOffscreen: false}
+				} else {
+					entries[i] = orderEntry{index: i - drawableCount, order: renderOrders[i], isOffscreen: true}
+				}
 			}
-			if a.texKey != b.texKey {
-				return a.texKey < b.texKey
+			// Stable sort: renderOrder primary, original index tie-break.
+			// Must NOT reorder by texture/blend/mask within same order —
+			// Live2D artist-defined layering depends on drawable index order.
+			sort.SliceStable(entries, func(i, j int) bool {
+				a, b := entries[i], entries[j]
+				if a.order != b.order {
+					return a.order < b.order
+				}
+				return a.index < b.index
+			})
+			r.sortedIndices = make([]int, totalCount)
+			for i, e := range entries {
+				if e.isOffscreen {
+					r.sortedIndices[i] = drawableCount + e.index
+				} else {
+					r.sortedIndices[i] = e.index
+				}
 			}
-			if a.blendMode != b.blendMode {
-				return a.blendMode < b.blendMode
-			}
-			if a.hasMask != b.hasMask {
-				return !a.hasMask
-			}
-			return false
-		})
-		r.sortedIndices = make([]int, totalCount)
-		for i, e := range entries {
-			if e.isOffscreen {
-				r.sortedIndices[i] = drawableCount + e.index
-			} else {
-				r.sortedIndices[i] = e.index
-			}
-		}
 	} else {
 		r.sortedIndices = nil
 	}
