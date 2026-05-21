@@ -1,14 +1,12 @@
 //kage:unit pixels
-
 package main
 
-func Fragment(dstPos vec4, srcPos vec2, col vec4) vec4 {
-    maskBuffer := imageSrc0At(srcPos)
-    frameBuffer := imageSrc1At(srcPos)
+// 遮罩生成专用着色器，对应官方 SDK 的 SetupMask shader
+// 顶点坐标已在 CPU 端通过 MatrixForMask 预计算为遮罩纹理像素坐标
+// 使用 Ebiten 默认顶点变换（像素坐标 → 裁剪空间）
 
-    if maskBuffer.a == 0.0 {
-        return vec4(0, 0, 0, 0)
-    }
+var U_channelFlag vec4
 
-    return vec4(frameBuffer.r, frameBuffer.g, frameBuffer.b, frameBuffer.a * maskBuffer.a)
+func Fragment(dstPos vec4, srcPos vec2, color vec4) vec4 {
+	return vec4(0, 0, 0, 1)
 }

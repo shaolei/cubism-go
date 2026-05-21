@@ -4,6 +4,7 @@ import (
 	"github.com/shaolei/cubism-go/internal/core"
 	"github.com/shaolei/cubism-go/internal/core/drawable"
 	"github.com/shaolei/cubism-go/internal/core/moc"
+	"github.com/shaolei/cubism-go/internal/core/offscreen"
 	"github.com/shaolei/cubism-go/internal/core/parameter"
 	"github.com/shaolei/cubism-go/internal/id"
 	"github.com/shaolei/cubism-go/internal/model"
@@ -19,14 +20,14 @@ type CubismModel struct {
 	idManager *id.CubismIdManager
 
 	// Model metadata
-	opacity    float32
-	version    int
-	textures   []string
+	opacity       float32
+	version       int
+	textures      []string
 	sortedIndices []int
-	drawables  []DrawableInfo
-	drawablesMap map[string]DrawableInfo
-	hitAreas   []model.HitArea
-	groups     []model.Group
+	drawables     []DrawableInfo
+	drawablesMap  map[string]DrawableInfo
+	hitAreas      []model.HitArea
+	groups        []model.Group
 
 	// JSON config data (needed for lazy initialization of subsystems)
 	physics  model.PhysicsJson
@@ -37,6 +38,8 @@ type CubismModel struct {
 
 	// Parameter save/restore
 	savedParameters map[string]float32
+
+	offscreens []offscreen.Offscreen // 新增
 }
 
 // DrawableInfo holds cached drawable data for the model.
@@ -50,6 +53,15 @@ type DrawableInfo struct {
 	DynamicFlag     drawable.DynamicFlag
 	Opacity         float32
 	Masks           []int32
+	// 新增：渲染用数据
+	BlendMode     int32      // 混合模式 (颜色混合类型)
+	MultiplyColor [4]float32 // RGBA
+	ScreenColor   [4]float32 // RGBA
+}
+
+// CubismTextureColor 纹理颜色 RGBA
+type CubismTextureColor struct {
+	R, G, B, A float32
 }
 
 // NewCubismModel creates a new CubismModel from core components.
@@ -306,6 +318,11 @@ func (m *CubismModel) GetSortedDrawableIndices() []int {
 	return m.core.GetSortedDrawableIndices(m.moc.ModelPtr)
 }
 
+// GetRenderOrders returns the render orders for all objects (drawables + offscreens).
+func (m *CubismModel) GetRenderOrders() []int32 {
+	return m.core.GetRenderOrders(m.moc.ModelPtr)
+}
+
 // GetOpacities returns the opacities for all drawables.
 func (m *CubismModel) GetOpacities() []float32 {
 	return m.core.GetOpacities(m.moc.ModelPtr)
@@ -319,4 +336,14 @@ func (m *CubismModel) GetVertexPositions() [][]drawable.Vector2 {
 // Close releases the resources held by the model.
 func (m *CubismModel) Close() {
 	m.moc.Close()
+}
+
+// Offscreens 返回所有 Offscreen 信息
+func (m *CubismModel) Offscreens() []offscreen.Offscreen {
+	return m.offscreens
+}
+
+// SetOffscreens 设置 Offscreen 信息
+func (m *CubismModel) SetOffscreens(offscreens []offscreen.Offscreen) {
+	m.offscreens = offscreens
 }

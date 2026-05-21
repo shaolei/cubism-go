@@ -1,9 +1,10 @@
 package cubismusermodel
 
 import (
-	"github.com/shaolei/cubism-go/internal/breath"
 	"github.com/shaolei/cubism-go/internal/blink"
+	"github.com/shaolei/cubism-go/internal/breath"
 	"github.com/shaolei/cubism-go/internal/core/drawable"
+	"github.com/shaolei/cubism-go/internal/core/offscreen"
 	"github.com/shaolei/cubism-go/internal/cubismmodel"
 	"github.com/shaolei/cubism-go/internal/expression"
 	"github.com/shaolei/cubism-go/internal/look"
@@ -120,7 +121,9 @@ func (u *CubismUserModel) StopMotion(id int) {
 			break
 		}
 	}
-	u.motionManager.Close(id)
+	if u.motionManager != nil {
+		u.motionManager.Close(id)
+	}
 }
 
 // ---- Blink management ----
@@ -354,6 +357,8 @@ func (u *CubismUserModel) Update(delta float64) {
 	renderOrderDidChange := false
 	opacityDidChange := false
 	vertexPositionsDidChange := false
+	// 在获取完 dynamicFlags 后
+	blendColorDidChange := false
 
 	drawables := u.model.Drawables()
 	for i := range drawables {
@@ -369,6 +374,9 @@ func (u *CubismUserModel) Update(delta float64) {
 		}
 		if dfs[i].VertexPositionsDidChange {
 			vertexPositionsDidChange = true
+		}
+		if dfs[i].BlendColorDidChange {
+			blendColorDidChange = true
 		}
 	}
 
@@ -386,12 +394,103 @@ func (u *CubismUserModel) Update(delta float64) {
 		vertexPositions = u.model.GetVertexPositions()
 	}
 
+	// 更新混合颜色（乘算色/屏幕色）
+	var multiplyColors [][4]float32
+	var screenColors [][4]float32
+	if blendColorDidChange {
+		modelPtr := u.model.ModelPtr()
+		multiplyColors = u.model.Core().GetDrawableMultiplyColors(modelPtr)
+		screenColors = u.model.Core().GetDrawableScreenColors(modelPtr)
+	}
+
 	for i := range drawables {
 		if opacityDidChange {
 			drawables[i].Opacity = opacities[i]
 		}
 		if vertexPositionsDidChange {
 			drawables[i].VertexPositions = vertexPositions[i]
+		}
+		if blendColorDidChange {
+			drawables[i].MultiplyColor = multiplyColors[i]
+			drawables[i].ScreenColor = screenColors[i]
+		}
+	}
+}
+
+// LoadStaticData 从 Core 加载不经常变化的静态渲染数据（混合模式、乘算色、屏幕色、Offscreen 信息）。
+// 应在模型首次加载完成后调用。
+func (u *CubismUserModel) LoadStaticData() {
+	modelPtr := u.model.ModelPtr()
+	core := u.model.Core()
+	drawableCount := len(u.model.Drawables())
+
+	// 获取数组
+	blendModes := core.GetDrawableBlendModes(modelPtr)
+	multiplyColors := core.GetDrawableMultiplyColors(modelPtr)
+	screenColors := core.GetDrawableScreenColors(modelPtr)
+
+	drawables := u.model.Drawables()
+	for i := 0; i < drawableCount; i++ {
+		drawables[i].BlendMode = blendModes[i]
+		drawables[i].MultiplyColor = multiplyColors[i]
+		drawables[i].ScreenColor = screenColors[i]
+	}
+
+	// 加载 Offscreen 数据
+	offscreenCount := core.GetOffscreenCount(modelPtr)
+	if offscreenCount > 0 {
+		ownerIndices := core.GetOffscreenOwnerIndices(modelPtr)
+		maskCounts := core.GetOffscreenMaskCounts(modelPtr)
+		masksPtr := core.GetOffscreenMasksPtr(modelPtr)
+		blendModes := core.GetOffscreenBlendModes(modelPtr)
+		multiplyColors := core.GetOffscreenMultiplyColors(modelPtr)
+		screenColors := core.GetOffscreenScreenColors(modelPtr)
+		opacities := core.GetOffscreenOpacities(modelPtr)
+		constantFlags := core.GetOffscreenConstantFlags(modelPtr)
+
+		offscreens := make([]offscreen.Offscreen, offscreenCount)
+		for i := int32(0); i < offscreenCount; i++ {
+			var masks []int32
+			if maskCounts[i] > 0 {
+				masks = core.GetOffscreenMasksByIndex(masksPtr, int(i), int(maskCounts[i]))
+			}
+			offscreens[i] = offscreen.Offscreen{
+				Index:          int(i),
+				OwnerPartIndex: ownerIndices[i],
+				Masks:          masks,
+				BlendMode:      blendModes[i],
+				MultiplyColor:  multiplyColors[i],
+				ScreenColor:    screenColors[i],
+				Opacity:        opacities[i],
+				ConstantFlag:   constantFlags[i],
+				InvertedMask:   (constantFlags[i] & 0x08) != 0,
+				Culling:        (constantFlags[i] & 0x04) == 0, // 根据头文件推断
+			}
+		}
+		// 构建父子关系
+		u.setupParentOffscreens(offscreens)
+		u.model.SetOffscreens(offscreens)
+	}
+}
+
+func (u *CubismUserModel) setupParentOffscreens(offscreens []offscreen.Offscreen) {
+	for i := range offscreens {
+		offscreens[i].ParentOffscreen = nil
+		ownerIdx := offscreens[i].OwnerPartIndex
+		parentPartIdx := u.model.Core().GetPartParentPartIndex(u.model.ModelPtr(), int32(ownerIdx))
+
+		// 向上遍历 Part 层级，寻找父 Offscreen
+		for parentPartIdx != -1 {
+			for j := range offscreens {
+				if offscreens[j].OwnerPartIndex == parentPartIdx {
+					offscreens[i].ParentOffscreen = &offscreens[j]
+					break
+				}
+			}
+			if offscreens[i].ParentOffscreen != nil {
+				break
+			}
+			parentPartIdx = u.model.Core().GetPartParentPartIndex(u.model.ModelPtr(), parentPartIdx)
 		}
 	}
 }
