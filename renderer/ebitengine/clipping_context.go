@@ -12,6 +12,7 @@ type ClippingContext struct {
 
 	// 使用状态
 	IsUsing bool // 当前帧是否需要使用此遮罩
+	Dirty   bool // 本帧是否需要重算矩阵（顶点/包围盒变化时置位）
 
 	// 纹理布局
 	LayoutChannelIndex int               // 分配到的通道索引 (0:R, 1:G, 2:B, 3:A)
