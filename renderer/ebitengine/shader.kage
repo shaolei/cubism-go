@@ -231,13 +231,11 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 	// 4. 遮罩 — compute maskVal now, apply AFTER blend to avoid overwrite
 	var maskVal float = 1.0
 	if U_hasMask > 0.5 {
-		inMask := step(0.0, clipCoord.x) * step(0.0, clipCoord.y) *
-			step(clipCoord.x, 1.0) * step(clipCoord.y, 1.0)
-		maskVal = inMask
-		if U_invertMask > 0.5 {
-			maskVal = 1.0 - maskVal
-		}
-		finalColor *= maskVal
+		maskVal = imageSrc1At(clipCoord).a
+			if U_invertMask > 0.5 {
+				maskVal = 1.0 - maskVal
+			}
+			finalColor *= maskVal
 	}
 
 	// 5. 混合模式

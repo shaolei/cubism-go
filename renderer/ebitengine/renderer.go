@@ -441,8 +441,9 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 		for j, p := range d.VertexPositions {
 			uvX := drawMat.Tr[0]*p.X + drawMat.Tr[4]*p.Y + drawMat.Tr[12]
 			uvY := drawMat.Tr[1]*p.X + drawMat.Tr[5]*p.Y + drawMat.Tr[13]
-			newVerts[j].Custom0 = uvX
-			newVerts[j].Custom1 = uvY
+			maskSize := float32(r.drawableClippingManager.GetMaskBufferSize())
+			newVerts[j].Custom0 = uvX * maskSize
+			newVerts[j].Custom1 = uvY * maskSize
 		}
 		verts = newVerts
 	}
@@ -471,6 +472,9 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 	if clipCtx != nil && clipCtx.IsUsing {
 		uniforms["U_hasMask"] = float32(1)
 		uniforms["U_invertMask"] = float32(boolToInt(d.ConstantFlag.IsInvertedMask))
+		if atlas := r.drawableClippingManager.GetMaskAtlas(); atlas != nil {
+			op.Images[1] = atlas
+		}
 	}
 	// 混合模式
 	colorBlend := d.BlendMode & 0xFF
