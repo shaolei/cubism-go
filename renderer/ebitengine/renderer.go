@@ -59,6 +59,7 @@ type Renderer struct {
 
 	// 渲染状态
 	modelOpacity     float32 // cached from model
+		DebugMode        float32 // 0=normal, 1=showClipCoord, 2=showAlpha
 	mvpMatrix        *cubismmath.Matrix44
 	sortedIndices    []int
 	currentOffscreen *offscreen.Offscreen
@@ -126,8 +127,8 @@ func NewRenderer(model *cubism.Model) (r *Renderer, err error) {
 
 	// 初始化高精度遮罩计算（首次加载时调用一次）
 	// Ebiten 使用 OpenGL 后端，对应官方 OpenGL 渲染器，isRightHanded 传 false
-	r.drawableClippingManager.SetupMatrixForHighPrecision(model.GetCubismModel(), false, ObjectTypeDrawable, nil, ppu)
-	r.offscreenClippingManager.SetupMatrixForHighPrecision(model.GetCubismModel(), false, ObjectTypeOffscreen, nil, ppu)
+	r.drawableClippingManager.SetupMatrixForHighPrecision(model.GetCubismModel(), model.GetDrawables(), false, ObjectTypeDrawable, nil, ppu)
+	r.offscreenClippingManager.SetupMatrixForHighPrecision(model.GetCubismModel(), model.GetDrawables(), false, ObjectTypeOffscreen, nil, ppu)
 
 	return r, nil
 }
@@ -195,10 +196,10 @@ func (r *Renderer) Update() error {
 		r.offscreenClippingManager.MarkAllDirty()
 	}
 	if len(r.drawableClippingManager.GetClippingContextListForMask()) > 0 {
-		r.drawableClippingManager.SetupMatrixForHighPrecision(r.model.GetCubismModel(), false, ObjectTypeDrawable, nil, r.ppu)
+		r.drawableClippingManager.SetupMatrixForHighPrecision(r.model.GetCubismModel(), r.drawables, false, ObjectTypeDrawable, nil, r.ppu)
 	}
 	if len(r.offscreenClippingManager.GetClippingContextListForMask()) > 0 {
-		r.offscreenClippingManager.SetupMatrixForHighPrecision(r.model.GetCubismModel(), false, ObjectTypeOffscreen, nil, r.ppu)
+		r.offscreenClippingManager.SetupMatrixForHighPrecision(r.model.GetCubismModel(), r.drawables, false, ObjectTypeOffscreen, nil, r.ppu)
 	}
 
 	// 增量更新顶点缓存：仅当顶点位置变化时才重新计算
@@ -476,6 +477,7 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 	alphaBlend := (d.BlendMode >> 8) & 0xFF
 	blendModeEncoded := (colorBlend << 16) | alphaBlend
 	uniforms["U_blendMode"] = float32(blendModeEncoded)
+	uniforms["U_debug"] = r.DebugMode
 
 	if blendModeEncoded != 0 && r.currentOffscreen != nil {
 		rt := r.offscreenTextures[r.currentOffscreen.Index]
@@ -676,6 +678,7 @@ func (r *Renderer) renderOffscreenMesh(offscreen *offscreen.Offscreen, clipCtx *
 	alphaBlend := (offscreen.BlendMode >> 8) & 0xFF
 	blendModeEncoded := (colorBlend << 16) | alphaBlend
 	uniforms["U_blendMode"] = float32(blendModeEncoded)
+	uniforms["U_debug"] = r.DebugMode
 
 	op.Uniforms = uniforms
 	op.Blend = ebiten.BlendSourceOver
