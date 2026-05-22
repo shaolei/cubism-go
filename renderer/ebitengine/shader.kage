@@ -15,6 +15,8 @@ var MVP1 vec4
 var MVP2 vec4
 var MVP3 vec4
 
+var U_debug float // 0=normal, 1=show clipCoord, 2=show finalColor.a only
+
 // 绘制目标表面尺寸（用于混合模式坐标转像素坐标）
 var USurfaceSize vec2
 
@@ -226,15 +228,12 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 	// 3. 基础色（包含 opacity）
 	finalColor := texColor * U_baseColor
 
-	// 4. 遮罩
-	// 方案A：shader 内直接判断 UV 是否在 [0,1] 范围内
-	// 不依赖遮罩纹理渲染，完全避开 Ebiten GPU 延迟渲染问题
+	// 4. 遮罩 — compute maskVal now, apply AFTER blend to avoid overwrite
+	var maskVal float = 1.0
 	if U_hasMask > 0.5 {
-		// clipCoord 是 MatrixForDraw 变换后的 UV 坐标
-		// 在 [0,1] 范围内 = 遮罩内（可见），范围外 = 遮罩外（不可见）
 		inMask := step(0.0, clipCoord.x) * step(0.0, clipCoord.y) *
 			step(clipCoord.x, 1.0) * step(clipCoord.y, 1.0)
-		maskVal := inMask
+		maskVal = inMask
 		if U_invertMask > 0.5 {
 			maskVal = 1.0 - maskVal
 		}
@@ -318,9 +317,20 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 			result = vec4(blendedRGB, srcStraight.a)
 		}
 		finalColor = result
+		// Re-apply mask after blend — blend may have overwritten alpha
+		finalColor *= maskVal
 	}
 
-	// Ebiten 使用预乘 alpha 格式，纹理采样已经是预乘的
-	// 经过 multiplyColor/screenColor/baseColor/mask 计算后，直接返回
+	// DEBUG: visualize clipCoord or mask effect
+	if U_debug > 1.5 {
+		// Show alpha only
+		return vec4(finalColor.a, finalColor.a, finalColor.a, 1)
+	}
+	if U_debug > 0.5 {
+		// Show clipCoord.xy as RG
+		return vec4(clipCoord.x, clipCoord.y, 0, 1)
+	}
+
+	// Ebiten 使用预乘 alpha 格式
 	return finalColor
 }

@@ -3,6 +3,7 @@ package renderer
 import (
 	"math"
 
+	"github.com/shaolei/cubism-go"
 	"github.com/shaolei/cubism-go/internal/cubismmodel"
 	"github.com/shaolei/cubism-go/internal/cubismusermodel"
 	cubismmath "github.com/shaolei/cubism-go/internal/math"
@@ -216,10 +217,14 @@ func (cm *ClippingManager) CalcClippedTotalBounds(model *cubismmodel.CubismModel
 		ctx.AllClippedDrawRect.SetRect(cubismmath.NewRectF(0, 0, 0, 0))
 	} else {
 		ctx.IsUsing = true
-		ctx.AllClippedDrawRect.X = minX
-		ctx.AllClippedDrawRect.Y = minY
-		ctx.AllClippedDrawRect.Width = maxX - minX
-		ctx.AllClippedDrawRect.Height = maxY - minY
+		// Expand by 40% to cover clipped drawables near mask edges
+		const margin = 0.1
+		dx := (maxX - minX) * margin
+		dy := (maxY - minY) * margin
+		ctx.AllClippedDrawRect.X = minX - dx
+		ctx.AllClippedDrawRect.Y = minY - dy
+		ctx.AllClippedDrawRect.Width = (maxX - minX) + 2*dx
+		ctx.AllClippedDrawRect.Height = (maxY - minY) + 2*dy
 	}
 }
 
@@ -365,7 +370,7 @@ func (cm *ClippingManager) MarkAllDirty() {
 }
 
 // SetupMatrixForHighPrecision 高精度模式下的矩阵计算 (每个遮罩单独计算)
-func (cm *ClippingManager) SetupMatrixForHighPrecision(model *cubismmodel.CubismModel, isRightHanded bool, objectType int, mvp *cubismmath.Matrix44, ppu float32) {
+func (cm *ClippingManager) SetupMatrixForHighPrecision(model *cubismmodel.CubismModel, rendererDrawables []cubism.Drawable, isRightHanded bool, objectType int, mvp *cubismmath.Matrix44, ppu float32) {
 	usingClipCount := 0
 	for _, ctx := range cm.clippingContextListForMask {
 		cm.CalcClippedTotalBounds(model, ctx, objectType)
