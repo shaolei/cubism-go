@@ -315,8 +315,10 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 			result = vec4(blendedRGB, srcStraight.a)
 		}
 		finalColor = result
-		// Re-apply mask after blend — blend may have overwritten alpha
-		finalColor *= maskVal
+		// Re-apply mask in straight-alpha, then convert to premultiplied
+		finalColor.rgb *= maskVal
+		finalColor.a *= maskVal
+		finalColor.rgb *= finalColor.a
 	}
 
 	// DEBUG: visualize clipCoord or mask effect
