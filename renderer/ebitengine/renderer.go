@@ -202,6 +202,9 @@ func (r *Renderer) Update() error {
 		r.offscreenClippingManager.SetupMatrixForHighPrecision(r.model.GetCubismModel(), r.drawables, false, ObjectTypeOffscreen, nil, r.ppu)
 	}
 
+	// Build mask shapes into atlas for shader sampling
+	r.drawableClippingManager.BuildDirtyMasks(r.drawables)
+
 	// 增量更新顶点缓存：仅当顶点位置变化时才重新计算
 	// 应用 MVP 矩阵将模型坐标变换到屏幕像素坐标
 	surfaceW := float32(r.surface.Bounds().Dx())

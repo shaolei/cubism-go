@@ -427,6 +427,45 @@ func (cm *ClippingManager) SetupMatrixForHighPrecision(model *cubismmodel.Cubism
 	}
 }
 
+
+// BuildDirtyMasks renders all active mask groups into the mask atlas.
+// Call after SetupMatrixForHighPrecision, before the main draw pass.
+// V1: rebuilds all IsUsing groups every frame.
+func (cm *ClippingManager) BuildDirtyMasks(drawables []cubism.Drawable) {
+	if cm.maskAtlas == nil {
+		cm.maskAtlas = ebiten.NewImage(cm.maskBufferSize, cm.maskBufferSize)
+	}
+	if len(cm.clippingContextListForMask) == 0 {
+		return
+	}
+	cm.maskAtlas.Clear()
+	pixelSize := float32(cm.maskBufferSize)
+	for _, ctx := range cm.clippingContextListForMask {
+		if !ctx.IsUsing {
+			continue
+		}
+		maskMat := ctx.MatrixForMask
+		for _, maskIdx := range ctx.ClippingIdList {
+			if int(maskIdx) >= len(drawables) {
+				continue
+			}
+			d := drawables[maskIdx]
+			verts := make([]ebiten.Vertex, len(d.VertexPositions))
+			for j, p := range d.VertexPositions {
+				ndcX := maskMat.Tr[0]*p.X + maskMat.Tr[4]*p.Y + maskMat.Tr[12]
+				ndcY := maskMat.Tr[1]*p.X + maskMat.Tr[5]*p.Y + maskMat.Tr[13]
+				verts[j] = ebiten.Vertex{
+					DstX:   (ndcX + 1.0) * pixelSize / 2.0,
+					DstY:   (1.0 - ndcY) * pixelSize / 2.0,
+					SrcX:   0, SrcY: 0,
+					ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1,
+				}
+			}
+			op := &ebiten.DrawTrianglesOptions{}
+			cm.maskAtlas.DrawTriangles(verts, d.VertexIndices, getWhiteTex(), op)
+		}
+	}
+}
 // 常量定义对象类型
 const (
 	ObjectTypeDrawable  = 0
