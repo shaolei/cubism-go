@@ -3,6 +3,7 @@ package renderer
 import (
 	"math"
 
+	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/shaolei/cubism-go"
 	"github.com/shaolei/cubism-go/internal/cubismmodel"
 	"github.com/shaolei/cubism-go/internal/cubismusermodel"
@@ -45,9 +46,9 @@ type ClippingManager struct {
 	tmpMatrixForDraw *cubismmath.Matrix44
 
 	// 配置
-	renderTextureCount int    // 使用的遮罩纹理数量
-	maskBufferSize     int    // 遮罩纹理尺寸 (正方形)
-	clearedMaskFlags   []bool // 每张纹理的清除标记
+	renderTextureCount int            // 使用的遮罩纹理数量
+	maskBufferSize     int            // 遮罩纹理尺寸 (正方形)
+	maskAtlas          *ebiten.Image  // mask shape atlas, sampled by shader
 }
 
 // NewClippingManager 创建一个新的遮罩管理器
@@ -68,7 +69,6 @@ func NewClippingManager() *ClippingManager {
 		tmpMatrixForDraw:   cubismmath.NewMatrix44(),
 		renderTextureCount: 1,
 		maskBufferSize:     DefaultMaskBufferSize,
-		clearedMaskFlags:   make([]bool, 1),
 	}
 	return cm
 }
@@ -384,14 +384,6 @@ func (cm *ClippingManager) SetupMatrixForHighPrecision(model *cubismmodel.Cubism
 
 	cm.SetupLayoutBounds(usingClipCount)
 
-	// 重置清除标记
-	if len(cm.clearedMaskFlags) != cm.renderTextureCount {
-		cm.clearedMaskFlags = make([]bool, cm.renderTextureCount)
-	}
-	for i := range cm.clearedMaskFlags {
-		cm.clearedMaskFlags[i] = false
-	}
-
 	maskPixelSize := float32(cm.maskBufferSize)
 
 	for _, ctx := range cm.clippingContextListForMask {
@@ -473,8 +465,11 @@ func (cm *ClippingManager) SetMaskBufferSize(size int) {
 	cm.maskBufferSize = size
 }
 
-func (cm *ClippingManager) GetClearedMaskFlags() []bool {
-	return cm.clearedMaskFlags
+
+
+// GetMaskAtlas returns the mask atlas image for shader binding, or nil if not yet created.
+func (cm *ClippingManager) GetMaskAtlas() *ebiten.Image {
+	return cm.maskAtlas
 }
 
 // GetClipContext implements ClippingBackend.
