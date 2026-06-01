@@ -234,7 +234,8 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 		maskSize := imageSrc1Size()
 		inMaskBounds := step(0.0, clipCoord.x) * step(0.0, clipCoord.y) *
 			step(clipCoord.x, maskSize.x) * step(clipCoord.y, maskSize.y)
-		maskVal = (1.0 - imageSrc1At(clipCoord).a) * inMaskBounds
+		maskSampleCoord := imageSrc0Origin() + clipCoord*imageSrc0Size()/maskSize
+		maskVal = (1.0 - imageSrc1UnsafeAt(maskSampleCoord).a) * inMaskBounds
 		if U_invertMask > 0.5 {
 			maskVal = 1.0 - maskVal
 		}
@@ -245,7 +246,8 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 	if U_blendMode > 0.5 {
 		// 与官方 SDK PremultipliedAlphaBlend 版本一致
 		// finalColor 和 dstColor 都是预乘 alpha 格式，需要转换为非预乘再混合
-		dstColor := imageSrc2At(blendCoord)
+		dstCoord := imageSrc0Origin() + blendCoord*imageSrc0Size()/imageSrc2Size()
+		dstColor := imageSrc2UnsafeAt(dstCoord)
 		dstStraight := convertPremultipliedToStraight(dstColor)
 
 		blendModeInt := int(U_blendMode)
