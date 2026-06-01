@@ -1,6 +1,7 @@
 package renderer
 
 import (
+	"image/color"
 	"math"
 
 	"github.com/hajimehoshi/ebiten/v2"
@@ -46,9 +47,12 @@ type ClippingManager struct {
 	tmpMatrixForDraw *cubismmath.Matrix44
 
 	// 配置
-	renderTextureCount int            // 使用的遮罩纹理数量
-	maskBufferSize     int            // 遮罩纹理尺寸 (正方形)
-	maskAtlas          *ebiten.Image  // mask shape atlas, sampled by shader
+	renderTextureCount int // 使用的遮罩纹理数量
+	maskBufferSize     int // 遮罩纹理尺寸 (正方形)
+
+	// Ebiten cannot cheaply emulate OpenGL's RGBA channel-packed mask atlas.
+	// Store one alpha mask texture per clipping context instead.
+	maskImages map[*ClippingContext]*ebiten.Image
 }
 
 // NewClippingManager 创建一个新的遮罩管理器
@@ -69,6 +73,7 @@ func NewClippingManager() *ClippingManager {
 		tmpMatrixForDraw:   cubismmath.NewMatrix44(),
 		renderTextureCount: 1,
 		maskBufferSize:     DefaultMaskBufferSize,
+		maskImages:         make(map[*ClippingContext]*ebiten.Image),
 	}
 	return cm
 }
@@ -191,10 +196,18 @@ func (cm *ClippingManager) CalcClippedTotalBounds(model *cubismmodel.CubismModel
 			continue
 		}
 		for _, v := range verts {
-			if v.X < minX { minX = v.X }
-			if v.X > maxX { maxX = v.X }
-			if v.Y < minY { minY = v.Y }
-			if v.Y > maxY { maxY = v.Y }
+			if v.X < minX {
+				minX = v.X
+			}
+			if v.X > maxX {
+				maxX = v.X
+			}
+			if v.Y < minY {
+				minY = v.Y
+			}
+			if v.Y > maxY {
+				maxY = v.Y
+			}
 		}
 	}
 
@@ -205,10 +218,18 @@ func (cm *ClippingManager) CalcClippedTotalBounds(model *cubismmodel.CubismModel
 			continue
 		}
 		for _, v := range verts {
-			if v.X < minX { minX = v.X }
-			if v.X > maxX { maxX = v.X }
-			if v.Y < minY { minY = v.Y }
-			if v.Y > maxY { maxY = v.Y }
+			if v.X < minX {
+				minX = v.X
+			}
+			if v.X > maxX {
+				maxX = v.X
+			}
+			if v.Y < minY {
+				minY = v.Y
+			}
+			if v.Y > maxY {
+				maxY = v.Y
+			}
 		}
 	}
 
@@ -234,6 +255,24 @@ func (cm *ClippingManager) SetupLayoutBounds(usingClipCount int) {
 		return
 	}
 
+	// Each clipping context owns an independent mask image, so every context can
+	// use the full texture. The original SDK packs contexts into RGBA channels
+	// in one render target, which is not a good fit for Ebiten's draw model.
+	for _, ctx := range cm.clippingContextListForMask {
+		if !ctx.IsUsing {
+			continue
+		}
+		ctx.LayoutChannelIndex = 0
+		ctx.LayoutBounds.X = 0
+		ctx.LayoutBounds.Y = 0
+		ctx.LayoutBounds.Width = 1.0
+		ctx.LayoutBounds.Height = 1.0
+		ctx.BufferIndex = 0
+	}
+	return
+}
+
+func (cm *ClippingManager) setupPackedLayoutBounds(usingClipCount int) {
 	maxCount := ClippingMaskMaxCountOnDefault
 	if cm.renderTextureCount > 1 {
 		maxCount = ClippingMaskMaxCountOnMultiRenderTexture * cm.renderTextureCount
@@ -332,8 +371,8 @@ func (cm *ClippingManager) CreateMatrixForMask(isRightHanded bool, layoutBounds 
 	//      ndc.y = (layout.Y + scaleY * (model.Y - bounds.Y)) * 2 - 1
 	sx := scaleX * 2.0
 	sy := scaleY * 2.0
-	tx := (layoutBounds.X - scaleX*boundsX)*2.0 - 1.0
-	ty := (layoutBounds.Y - scaleY*boundsY)*2.0 - 1.0
+	tx := (layoutBounds.X-scaleX*boundsX)*2.0 - 1.0
+	ty := (layoutBounds.Y-scaleY*boundsY)*2.0 - 1.0
 	cm.tmpMatrixForMask.Tr = [16]float32{
 		sx, 0, 0, 0,
 		0, sy, 0, 0,
@@ -427,45 +466,71 @@ func (cm *ClippingManager) SetupMatrixForHighPrecision(model *cubismmodel.Cubism
 	}
 }
 
+func (cm *ClippingManager) ensureMaskImage(ctx *ClippingContext) *ebiten.Image {
+	img := cm.maskImages[ctx]
+	if img == nil || img.Bounds().Dx() != cm.maskBufferSize || img.Bounds().Dy() != cm.maskBufferSize {
+		if img != nil {
+			img.Dispose()
+		}
+		img = ebiten.NewImage(cm.maskBufferSize, cm.maskBufferSize)
+		cm.maskImages[ctx] = img
+	}
+	return img
+}
 
-// BuildDirtyMasks renders all active mask groups into the mask atlas.
+// BuildDirtyMasks renders all active mask groups into per-context alpha masks.
 // Call after SetupMatrixForHighPrecision, before the main draw pass.
 // V1: rebuilds all IsUsing groups every frame.
-func (cm *ClippingManager) BuildDirtyMasks(drawables []cubism.Drawable) {
-	if cm.maskAtlas == nil {
-		cm.maskAtlas = ebiten.NewImage(cm.maskBufferSize, cm.maskBufferSize)
-	}
+func (cm *ClippingManager) BuildDirtyMasks(drawables []cubism.Drawable, textureMap map[string]*ebiten.Image) {
 	if len(cm.clippingContextListForMask) == 0 {
 		return
 	}
-	cm.maskAtlas.Clear()
 	pixelSize := float32(cm.maskBufferSize)
 	for _, ctx := range cm.clippingContextListForMask {
 		if !ctx.IsUsing {
 			continue
 		}
-			drawMat := ctx.MatrixForDraw // same as sampling path
-			for _, maskIdx := range ctx.ClippingIdList {
-				if int(maskIdx) >= len(drawables) {
-					continue
+		maskImage := cm.ensureMaskImage(ctx)
+		maskImage.Fill(color.White)
+		drawMat := ctx.MatrixForDraw
+		for _, maskIdx := range ctx.ClippingIdList {
+			if int(maskIdx) >= len(drawables) {
+				continue
+			}
+			d := drawables[maskIdx]
+			tex := textureMap[d.Texture]
+			if tex == nil {
+				continue
+			}
+			texW := float32(tex.Bounds().Dx())
+			texH := float32(tex.Bounds().Dy())
+			verts := make([]ebiten.Vertex, len(d.VertexPositions))
+			for j, p := range d.VertexPositions {
+				uvX := drawMat.Tr[0]*p.X + drawMat.Tr[4]*p.Y + drawMat.Tr[12]
+				uvY := drawMat.Tr[1]*p.X + drawMat.Tr[5]*p.Y + drawMat.Tr[13]
+				verts[j] = ebiten.Vertex{
+					DstX:   uvX * pixelSize,
+					DstY:   uvY * pixelSize,
+					SrcX:   d.VertexUvs[j].X * texW,
+					SrcY:   (1.0 - d.VertexUvs[j].Y) * texH,
+					ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1,
 				}
-				d := drawables[maskIdx]
-				verts := make([]ebiten.Vertex, len(d.VertexPositions))
-				for j, p := range d.VertexPositions {
-					uvX := drawMat.Tr[0]*p.X + drawMat.Tr[4]*p.Y + drawMat.Tr[12]
-					uvY := drawMat.Tr[1]*p.X + drawMat.Tr[5]*p.Y + drawMat.Tr[13]
-					verts[j] = ebiten.Vertex{
-						DstX:   uvX * pixelSize,
-						DstY:   uvY * pixelSize,
-						SrcX:   0, SrcY: 0,
-						ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1,
-					}
-				}
-			op := &ebiten.DrawTrianglesOptions{}
-			cm.maskAtlas.DrawTriangles(verts, d.VertexIndices, getWhiteTex(), op)
+			}
+			op := &ebiten.DrawTrianglesOptions{
+				Blend: ebiten.Blend{
+					BlendFactorSourceRGB:        ebiten.BlendFactorZero,
+					BlendFactorSourceAlpha:      ebiten.BlendFactorZero,
+					BlendFactorDestinationRGB:   ebiten.BlendFactorOneMinusSourceAlpha,
+					BlendFactorDestinationAlpha: ebiten.BlendFactorOneMinusSourceAlpha,
+					BlendOperationRGB:           ebiten.BlendOperationAdd,
+					BlendOperationAlpha:         ebiten.BlendOperationAdd,
+				},
+			}
+			maskImage.DrawTriangles(verts, d.VertexIndices, tex, op)
 		}
 	}
 }
+
 // 常量定义对象类型
 const (
 	ObjectTypeDrawable  = 0
@@ -504,11 +569,22 @@ func (cm *ClippingManager) SetMaskBufferSize(size int) {
 	cm.maskBufferSize = size
 }
 
+// GetMaskImage returns the alpha mask image for the given clipping context.
+func (cm *ClippingManager) GetMaskImage(ctx *ClippingContext) *ebiten.Image {
+	if ctx == nil {
+		return nil
+	}
+	return cm.maskImages[ctx]
+}
 
-
-// GetMaskAtlas returns the mask atlas image for shader binding, or nil if not yet created.
-func (cm *ClippingManager) GetMaskAtlas() *ebiten.Image {
-	return cm.maskAtlas
+// Close releases mask images owned by the clipping manager.
+func (cm *ClippingManager) Close() {
+	for ctx, img := range cm.maskImages {
+		if img != nil {
+			img.Dispose()
+		}
+		delete(cm.maskImages, ctx)
+	}
 }
 
 // GetClipContext implements ClippingBackend.

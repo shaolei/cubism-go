@@ -59,12 +59,13 @@ type Renderer struct {
 
 	// 渲染状态
 	modelOpacity     float32 // cached from model
-		DebugMode        float32 // 0=normal, 1=showClipCoord, 2=showAlpha
+	DebugMode        float32 // 0=normal, 1=showClipCoord, 2=showAlpha
 	mvpMatrix        *cubismmath.Matrix44
 	sortedIndices    []int
 	currentOffscreen *offscreen.Offscreen
 	currentFBO       *ebiten.Image
 	modelRootFBO     *ebiten.Image
+	blendSource      *ebiten.Image
 	ppu              float32 // PixelsPerUnit，用于遮罩矩阵计算
 
 	// 用于最终绘制的矩形区域
@@ -111,10 +112,19 @@ func NewRenderer(model *cubism.Model) (r *Renderer, err error) {
 	if model.GetVersion() >= 40 {
 		maskBufferCount = 2
 	}
+	maskBufferSize := DefaultMaskBufferSize
+	for _, img := range m {
+		if img != nil {
+			maskBufferSize = img.Bounds().Dx()
+			break
+		}
+	}
 
 	r.drawableClippingManager = NewClippingManager()
+	r.drawableClippingManager.SetMaskBufferSize(maskBufferSize)
 	r.drawableClippingManager.Initialize(model.GetCubismUserModel(), maskBufferCount, ObjectTypeDrawable)
 	r.offscreenClippingManager = NewClippingManager()
+	r.offscreenClippingManager.SetMaskBufferSize(maskBufferSize)
 	r.offscreenClippingManager.Initialize(model.GetCubismUserModel(), maskBufferCount, ObjectTypeOffscreen)
 
 	// 初始化离屏管理器
@@ -143,39 +153,39 @@ func (r *Renderer) Update() error {
 	drawableCount := len(r.drawables)
 	offscreenCount := len(r.offscreens)
 	totalCount := drawableCount + offscreenCount
-		if totalCount > 0 {
-			renderOrders := r.model.GetRenderOrders()
-			type orderEntry struct {
-				index       int
-				order       int32
-				isOffscreen bool
+	if totalCount > 0 {
+		renderOrders := r.model.GetRenderOrders()
+		type orderEntry struct {
+			index       int
+			order       int32
+			isOffscreen bool
+		}
+		entries := make([]orderEntry, totalCount)
+		for i := 0; i < totalCount; i++ {
+			if i < drawableCount {
+				entries[i] = orderEntry{index: i, order: renderOrders[i], isOffscreen: false}
+			} else {
+				entries[i] = orderEntry{index: i - drawableCount, order: renderOrders[i], isOffscreen: true}
 			}
-			entries := make([]orderEntry, totalCount)
-			for i := 0; i < totalCount; i++ {
-				if i < drawableCount {
-					entries[i] = orderEntry{index: i, order: renderOrders[i], isOffscreen: false}
-				} else {
-					entries[i] = orderEntry{index: i - drawableCount, order: renderOrders[i], isOffscreen: true}
-				}
+		}
+		// Stable sort: renderOrder primary, original index tie-break.
+		// Must NOT reorder by texture/blend/mask within same order —
+		// Live2D artist-defined layering depends on drawable index order.
+		sort.SliceStable(entries, func(i, j int) bool {
+			a, b := entries[i], entries[j]
+			if a.order != b.order {
+				return a.order < b.order
 			}
-			// Stable sort: renderOrder primary, original index tie-break.
-			// Must NOT reorder by texture/blend/mask within same order —
-			// Live2D artist-defined layering depends on drawable index order.
-			sort.SliceStable(entries, func(i, j int) bool {
-				a, b := entries[i], entries[j]
-				if a.order != b.order {
-					return a.order < b.order
-				}
-				return a.index < b.index
-			})
-			r.sortedIndices = make([]int, totalCount)
-			for i, e := range entries {
-				if e.isOffscreen {
-					r.sortedIndices[i] = drawableCount + e.index
-				} else {
-					r.sortedIndices[i] = e.index
-				}
+			return a.index < b.index
+		})
+		r.sortedIndices = make([]int, totalCount)
+		for i, e := range entries {
+			if e.isOffscreen {
+				r.sortedIndices[i] = drawableCount + e.index
+			} else {
+				r.sortedIndices[i] = e.index
 			}
+		}
 	} else {
 		r.sortedIndices = nil
 	}
@@ -202,8 +212,9 @@ func (r *Renderer) Update() error {
 		r.offscreenClippingManager.SetupMatrixForHighPrecision(r.model.GetCubismModel(), r.drawables, false, ObjectTypeOffscreen, nil, r.ppu)
 	}
 
-	// Build mask shapes into atlas for shader sampling
-	r.drawableClippingManager.BuildDirtyMasks(r.drawables)
+	// Build mask shapes before the main pass so later shader draws can sample them.
+	r.drawableClippingManager.BuildDirtyMasks(r.drawables, r.textureMap)
+	r.offscreenClippingManager.BuildDirtyMasks(r.drawables, r.textureMap)
 
 	// 增量更新顶点缓存：仅当顶点位置变化时才重新计算
 	// 应用 MVP 矩阵将模型坐标变换到屏幕像素坐标
@@ -434,19 +445,33 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 	d := r.drawables[index]
 	tex := r.textureMap[d.Texture]
 	verts := r.vertices[index]
+	colorBlend := d.BlendMode & 0xFF
+	alphaBlend := (d.BlendMode >> 8) & 0xFF
+	blendModeEncoded := (colorBlend << 16) | alphaBlend
 
 	// 方案A：在 CPU 端用 MatrixForDraw 计算遮罩 UV 坐标，存入 Custom0/Custom1
 	// MatrixForDraw 输出 UV [0,1]，shader 内用 step() 检测边界
-	if clipCtx != nil && clipCtx.IsUsing {
-		drawMat := clipCtx.MatrixForDraw
+	if (clipCtx != nil && clipCtx.IsUsing) || blendModeEncoded != 0 {
+		var drawMat *cubismmath.Matrix44
+		var maskSize float32
+		if clipCtx != nil && clipCtx.IsUsing {
+			drawMat = clipCtx.MatrixForDraw
+			maskSize = float32(r.drawableClippingManager.GetMaskBufferSize())
+		}
 		newVerts := make([]ebiten.Vertex, len(verts))
 		copy(newVerts, verts)
-		for j, p := range d.VertexPositions {
-			uvX := drawMat.Tr[0]*p.X + drawMat.Tr[4]*p.Y + drawMat.Tr[12]
-			uvY := drawMat.Tr[1]*p.X + drawMat.Tr[5]*p.Y + drawMat.Tr[13]
-			maskSize := float32(r.drawableClippingManager.GetMaskBufferSize())
-			newVerts[j].Custom0 = uvX * maskSize
-			newVerts[j].Custom1 = uvY * maskSize
+		for j := range newVerts {
+			if drawMat != nil {
+				p := d.VertexPositions[j]
+				uvX := drawMat.Tr[0]*p.X + drawMat.Tr[4]*p.Y + drawMat.Tr[12]
+				uvY := drawMat.Tr[1]*p.X + drawMat.Tr[5]*p.Y + drawMat.Tr[13]
+				newVerts[j].Custom0 = uvX * maskSize
+				newVerts[j].Custom1 = uvY * maskSize
+			}
+			if blendModeEncoded != 0 {
+				newVerts[j].Custom2 = newVerts[j].DstX
+				newVerts[j].Custom3 = newVerts[j].DstY
+			}
 		}
 		verts = newVerts
 	}
@@ -475,23 +500,12 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 	if clipCtx != nil && clipCtx.IsUsing {
 		uniforms["U_hasMask"] = float32(1)
 		uniforms["U_invertMask"] = float32(boolToInt(d.ConstantFlag.IsInvertedMask))
-		if atlas := r.drawableClippingManager.GetMaskAtlas(); atlas != nil {
-			op.Images[1] = atlas
+		if mask := r.drawableClippingManager.GetMaskImage(clipCtx); mask != nil {
+			op.Images[1] = mask
 		}
 	}
-	// 混合模式
-	colorBlend := d.BlendMode & 0xFF
-	alphaBlend := (d.BlendMode >> 8) & 0xFF
-	blendModeEncoded := (colorBlend << 16) | alphaBlend
 	uniforms["U_blendMode"] = float32(blendModeEncoded)
 	uniforms["U_debug"] = r.DebugMode
-
-	if blendModeEncoded != 0 && r.currentOffscreen != nil {
-		rt := r.offscreenTextures[r.currentOffscreen.Index]
-		if rt != nil {
-			op.Images[2] = rt.Image
-		}
-	}
 
 	op.Uniforms = uniforms
 	op.Blend = ebiten.BlendSourceOver
@@ -499,6 +513,9 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 	target := r.currentFBO
 	if target == nil {
 		target = r.surface
+	}
+	if blendModeEncoded != 0 {
+		op.Images[2] = r.captureBlendSource(target)
 	}
 	target.DrawTrianglesShader(verts, d.VertexIndices, r.shader, op)
 }
@@ -631,6 +648,9 @@ func (r *Renderer) renderOffscreenMesh(offscreen *offscreen.Offscreen, clipCtx *
 		return
 	}
 	w, h := float32(rt.Width), float32(rt.Height)
+	colorBlend := offscreen.BlendMode & 0xFF
+	alphaBlend := (offscreen.BlendMode >> 8) & 0xFF
+	blendModeEncoded := (colorBlend << 16) | alphaBlend
 
 	// Offscreen 的 MatrixForDraw 已乘过 MVP^{-1}，因此 shader 中 color.xy 需要传入 NDC。
 	// 根据 Ebiten Image 的投影关系，像素坐标对应 NDC 如下：
@@ -643,13 +663,23 @@ func (r *Renderer) renderOffscreenMesh(offscreen *offscreen.Offscreen, clipCtx *
 		{DstX: w, DstY: h, SrcX: w, SrcY: h, ColorR: 1, ColorG: -1, ColorB: 0, ColorA: 0},
 	}
 
+	if blendModeEncoded != 0 {
+		for j := range verts {
+			verts[j].Custom2 = verts[j].DstX
+			verts[j].Custom3 = verts[j].DstY
+		}
+	}
+
 	// 方案A：CPU 端用 MatrixForDraw（含 invMvp）从 NDC 计算遮罩 UV
 	if clipCtx != nil && clipCtx.IsUsing {
 		drawMat := clipCtx.MatrixForDraw
+		maskSize := float32(r.offscreenClippingManager.GetMaskBufferSize())
 		for j := range verts {
 			ndcX, ndcY := verts[j].ColorR, verts[j].ColorG
-			verts[j].Custom0 = drawMat.Tr[0]*ndcX + drawMat.Tr[4]*ndcY + drawMat.Tr[12]
-			verts[j].Custom1 = drawMat.Tr[1]*ndcX + drawMat.Tr[5]*ndcY + drawMat.Tr[13]
+			uvX := drawMat.Tr[0]*ndcX + drawMat.Tr[4]*ndcY + drawMat.Tr[12]
+			uvY := drawMat.Tr[1]*ndcX + drawMat.Tr[5]*ndcY + drawMat.Tr[13]
+			verts[j].Custom0 = uvX * maskSize
+			verts[j].Custom1 = uvY * maskSize
 		}
 	}
 
@@ -680,12 +710,16 @@ func (r *Renderer) renderOffscreenMesh(offscreen *offscreen.Offscreen, clipCtx *
 	if clipCtx != nil && clipCtx.IsUsing {
 		uniforms["U_hasMask"] = float32(1)
 		uniforms["U_invertMask"] = float32(boolToInt(offscreen.IsInvertedMask()))
+		if mask := r.offscreenClippingManager.GetMaskImage(clipCtx); mask != nil {
+			op.Images[1] = mask
+		}
 	}
-	colorBlend := offscreen.BlendMode & 0xFF
-	alphaBlend := (offscreen.BlendMode >> 8) & 0xFF
-	blendModeEncoded := (colorBlend << 16) | alphaBlend
 	uniforms["U_blendMode"] = float32(blendModeEncoded)
 	uniforms["U_debug"] = r.DebugMode
+
+	if blendModeEncoded != 0 {
+		op.Images[2] = r.captureBlendSource(target)
+	}
 
 	op.Uniforms = uniforms
 	op.Blend = ebiten.BlendSourceOver
@@ -700,6 +734,23 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+func (r *Renderer) captureBlendSource(target *ebiten.Image) *ebiten.Image {
+	if target == nil {
+		return nil
+	}
+	b := target.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if r.blendSource == nil || r.blendSource.Bounds().Dx() != w || r.blendSource.Bounds().Dy() != h {
+		if r.blendSource != nil {
+			r.blendSource.Dispose()
+		}
+		r.blendSource = ebiten.NewImage(w, h)
+	}
+	r.blendSource.Clear()
+	r.blendSource.DrawImage(target, nil)
+	return r.blendSource
 }
 
 // IsHit 碰撞检测（保持不变）
@@ -753,6 +804,9 @@ func (r *Renderer) Close() {
 	if r.surface != nil {
 		r.surface.Dispose()
 	}
+	if r.blendSource != nil {
+		r.blendSource.Dispose()
+	}
 	for _, img := range r.textureMap {
 		img.Dispose()
 	}
@@ -760,6 +814,12 @@ func (r *Renderer) Close() {
 		if rt.Image != nil {
 			rt.Image.Dispose()
 		}
+	}
+	if r.drawableClippingManager != nil {
+		r.drawableClippingManager.Close()
+	}
+	if r.offscreenClippingManager != nil {
+		r.offscreenClippingManager.Close()
 	}
 }
 
