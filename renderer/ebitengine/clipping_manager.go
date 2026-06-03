@@ -511,7 +511,7 @@ func (cm *ClippingManager) BuildDirtyMasks(drawables []cubism.Drawable, textureM
 		}
 		maskImage := cm.ensureMaskImage(ctx)
 		maskImage.Fill(color.White)
-		drawMat := ctx.MatrixForDraw
+		maskMat := ctx.MatrixForMask
 		for _, maskIdx := range ctx.ClippingIdList {
 			if int(maskIdx) >= len(drawables) {
 				continue
@@ -525,11 +525,11 @@ func (cm *ClippingManager) BuildDirtyMasks(drawables []cubism.Drawable, textureM
 			texH := float32(tex.Bounds().Dy())
 			verts := make([]ebiten.Vertex, len(d.VertexPositions))
 			for j, p := range d.VertexPositions {
-				uvX := drawMat.Tr[0]*p.X + drawMat.Tr[4]*p.Y + drawMat.Tr[12]
-				uvY := drawMat.Tr[1]*p.X + drawMat.Tr[5]*p.Y + drawMat.Tr[13]
+				ndcX := maskMat.Tr[0]*p.X + maskMat.Tr[4]*p.Y + maskMat.Tr[12]
+				ndcY := maskMat.Tr[1]*p.X + maskMat.Tr[5]*p.Y + maskMat.Tr[13]
 				verts[j] = ebiten.Vertex{
-					DstX:   uvX * pixelSize,
-					DstY:   uvY * pixelSize,
+					DstX:   (ndcX + 1.0) * 0.5 * pixelSize,
+					DstY:   (ndcY + 1.0) * 0.5 * pixelSize,
 					SrcX:   d.VertexUvs[j].X * texW,
 					SrcY:   (1.0 - d.VertexUvs[j].Y) * texH,
 					ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1,

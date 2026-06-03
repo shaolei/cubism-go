@@ -308,6 +308,26 @@ func parseRGBA(s string) (color.RGBA, error) {
 	return color.RGBA{R: out[0], G: out[1], B: out[2], A: out[3]}, nil
 }
 
+func parseParams(s string) (map[string]float32, error) {
+	out := map[string]float32{}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return out, nil
+	}
+	for _, item := range strings.Split(s, ",") {
+		parts := strings.SplitN(item, "=", 2)
+		if len(parts) != 2 {
+			return nil, fmt.Errorf("invalid parameter assignment %q", item)
+		}
+		value, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 32)
+		if err != nil {
+			return nil, fmt.Errorf("invalid parameter value %q: %w", item, err)
+		}
+		out[strings.TrimSpace(parts[0])] = float32(value)
+	}
+	return out, nil
+}
+
 func rectString(r image.Rectangle) string {
 	return fmt.Sprintf("%d,%d-%d,%d", r.Min.X, r.Min.Y, r.Max.X, r.Max.Y)
 }
@@ -334,6 +354,7 @@ func main() {
 	grayText := flag.String("gray", "128,128,128,255", "gray background rgba")
 	magentaText := flag.String("magenta", "255,0,255,255", "magenta background rgba")
 	greenText := flag.String("green", "0,255,0,255", "green background rgba")
+	setParams := flag.String("set", "", "comma-separated parameter assignments, e.g. ParamEyeLOpen=0,ParamEyeROpen=0")
 	flag.Parse()
 
 	gray, err := parseRGBA(*grayText)
@@ -348,6 +369,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	params, err := parseParams(*setParams)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	csm, err := cubism.NewCubism(*libPath)
 	if err != nil {
@@ -359,6 +384,12 @@ func main() {
 		log.Fatal(err)
 	}
 	defer model.Close()
+	for id, value := range params {
+		model.SetParameterValue(id, value)
+	}
+	if len(params) > 0 {
+		model.Update(0)
+	}
 	r, err := renderer.NewRenderer(model)
 	if err != nil {
 		log.Fatal(err)
