@@ -53,6 +53,7 @@ func (m *OffscreenManager) GetOffscreenRenderTarget(width, height int) *RenderTa
 		rt.Width = width
 		rt.Height = height
 	}
+	rt.OldTarget = nil
 	m.activeCount++
 	if m.activeCount > m.maxActive {
 		m.maxActive = m.activeCount

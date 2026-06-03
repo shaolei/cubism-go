@@ -28,6 +28,8 @@ type Game struct {
 	expressions []string
 	model       *cubism.Model
 	lookEnabled bool
+	scale       float64
+	x, y        float64
 }
 
 func (g *Game) Update() (err error) {
@@ -124,7 +126,11 @@ func (g *Game) Update() (err error) {
 
 func (g *Game) Draw(screen *ebiten.Image) {
 	screen.Fill(color.White)
-	g.renderer.Draw(screen, renderer.WithBackground(color.RGBA{0, 255, 0, 255}))
+	g.renderer.Draw(screen,
+		renderer.WithBackground(color.RGBA{0, 255, 0, 255}),
+		renderer.WithScale(g.scale),
+		renderer.WithPosition(g.x, g.y),
+	)
 
 	// HUD: show TPS/FPS and status info
 	dragX, dragY := g.model.GetLookTarget()
@@ -149,6 +155,9 @@ func main() {
 	//modelPath := flag.String("model", "example/Resources/Haru/Haru.model3.json", "path to .model3.json file")
 	modelPath := flag.String("model", "example/Resources/Haru/Haru.model3.json", "path to .model3.json file")
 	libPath := flag.String("lib", "example/Live2DCubismCore.dll", "path to Cubism Core library")
+	scale := flag.Float64("scale", 1, "model draw scale")
+	x := flag.Float64("x", 0, "model x offset")
+	y := flag.Float64("y", 0, "model y offset")
 	flag.Parse()
 
 	fmt.Printf("Loading model: %s\n", *modelPath)
@@ -213,6 +222,9 @@ func main() {
 		model:       model,
 		expressions: expressions,
 		lookEnabled: true,
+		scale:       *scale,
+		x:           *x,
+		y:           *y,
 	}
 
 	ebiten.SetWindowResizingMode(ebiten.WindowResizingModeEnabled)

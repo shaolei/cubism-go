@@ -6,6 +6,7 @@ import (
 
 	"github.com/hajimehoshi/ebiten/v2"
 	"github.com/shaolei/cubism-go"
+	"github.com/shaolei/cubism-go/internal/core/drawable"
 	"github.com/shaolei/cubism-go/internal/cubismmodel"
 	"github.com/shaolei/cubism-go/internal/cubismusermodel"
 	cubismmath "github.com/shaolei/cubism-go/internal/math"
@@ -189,48 +190,38 @@ func (cm *ClippingManager) CalcClippedTotalBounds(model *cubismmodel.CubismModel
 
 	drawables := model.Drawables()
 
-	// 包含被裁剪 drawable（眼球）的顶点
+	// 包含被裁剪对象的顶点。Drawable 直接取自身顶点；Offscreen
+	// 需要取 owner part 子树下所有 drawable，否则会把 offscreen index
+	// 错当 drawable index，导致 Cubism 5.3 的 pupil/transparent 分组 mask 矩阵错误。
 	for _, idx := range clippedList {
-		verts := drawables[idx].VertexPositions
-		if len(verts) == 0 {
+		if objectType == ObjectTypeDrawable {
+			if int(idx) >= len(drawables) {
+				continue
+			}
+			minX, minY, maxX, maxY = includeDrawableBounds(drawables[idx].VertexPositions, minX, minY, maxX, maxY)
 			continue
 		}
-		for _, v := range verts {
-			if v.X < minX {
-				minX = v.X
+
+		offscreens := model.Offscreens()
+		if int(idx) >= len(offscreens) {
+			continue
+		}
+		ownerPartIndex := offscreens[idx].OwnerPartIndex
+		for drawableIndex := range drawables {
+			parentPartIndex := model.Core().GetDrawableParentPartIndex(model.ModelPtr(), int32(drawableIndex))
+			if !isPartInSubtree(model, parentPartIndex, ownerPartIndex) {
+				continue
 			}
-			if v.X > maxX {
-				maxX = v.X
-			}
-			if v.Y < minY {
-				minY = v.Y
-			}
-			if v.Y > maxY {
-				maxY = v.Y
-			}
+			minX, minY, maxX, maxY = includeDrawableBounds(drawables[drawableIndex].VertexPositions, minX, minY, maxX, maxY)
 		}
 	}
 
 	// 同时包含遮罩形状 drawable 的顶点，确保遮罩纹理覆盖遮罩形状
 	for _, maskIdx := range ctx.ClippingIdList {
-		verts := drawables[maskIdx].VertexPositions
-		if len(verts) == 0 {
+		if int(maskIdx) >= len(drawables) {
 			continue
 		}
-		for _, v := range verts {
-			if v.X < minX {
-				minX = v.X
-			}
-			if v.X > maxX {
-				maxX = v.X
-			}
-			if v.Y < minY {
-				minY = v.Y
-			}
-			if v.Y > maxY {
-				maxY = v.Y
-			}
-		}
+		minX, minY, maxX, maxY = includeDrawableBounds(drawables[maskIdx].VertexPositions, minX, minY, maxX, maxY)
 	}
 
 	if minX == float32(math.MaxFloat32) {
@@ -247,6 +238,34 @@ func (cm *ClippingManager) CalcClippedTotalBounds(model *cubismmodel.CubismModel
 		ctx.AllClippedDrawRect.Width = (maxX - minX) + 2*dx
 		ctx.AllClippedDrawRect.Height = (maxY - minY) + 2*dy
 	}
+}
+
+func includeDrawableBounds(verts []drawable.Vector2, minX, minY, maxX, maxY float32) (float32, float32, float32, float32) {
+	for _, v := range verts {
+		if v.X < minX {
+			minX = v.X
+		}
+		if v.X > maxX {
+			maxX = v.X
+		}
+		if v.Y < minY {
+			minY = v.Y
+		}
+		if v.Y > maxY {
+			maxY = v.Y
+		}
+	}
+	return minX, minY, maxX, maxY
+}
+
+func isPartInSubtree(model *cubismmodel.CubismModel, partIndex, ownerPartIndex int32) bool {
+	for partIndex != -1 {
+		if partIndex == ownerPartIndex {
+			return true
+		}
+		partIndex = model.Core().GetPartParentPartIndex(model.ModelPtr(), partIndex)
+	}
+	return false
 }
 
 // SetupLayoutBounds 计算所有遮罩在纹理上的布局 (核心打包算法)
@@ -492,7 +511,7 @@ func (cm *ClippingManager) BuildDirtyMasks(drawables []cubism.Drawable, textureM
 		}
 		maskImage := cm.ensureMaskImage(ctx)
 		maskImage.Fill(color.White)
-		drawMat := ctx.MatrixForDraw
+		maskMat := ctx.MatrixForMask
 		for _, maskIdx := range ctx.ClippingIdList {
 			if int(maskIdx) >= len(drawables) {
 				continue
@@ -506,11 +525,11 @@ func (cm *ClippingManager) BuildDirtyMasks(drawables []cubism.Drawable, textureM
 			texH := float32(tex.Bounds().Dy())
 			verts := make([]ebiten.Vertex, len(d.VertexPositions))
 			for j, p := range d.VertexPositions {
-				uvX := drawMat.Tr[0]*p.X + drawMat.Tr[4]*p.Y + drawMat.Tr[12]
-				uvY := drawMat.Tr[1]*p.X + drawMat.Tr[5]*p.Y + drawMat.Tr[13]
+				ndcX := maskMat.Tr[0]*p.X + maskMat.Tr[4]*p.Y + maskMat.Tr[12]
+				ndcY := maskMat.Tr[1]*p.X + maskMat.Tr[5]*p.Y + maskMat.Tr[13]
 				verts[j] = ebiten.Vertex{
-					DstX:   uvX * pixelSize,
-					DstY:   uvY * pixelSize,
+					DstX:   (ndcX + 1.0) * 0.5 * pixelSize,
+					DstY:   (ndcY + 1.0) * 0.5 * pixelSize,
 					SrcX:   d.VertexUvs[j].X * texW,
 					SrcY:   (1.0 - d.VertexUvs[j].Y) * texH,
 					ColorR: 1, ColorG: 1, ColorB: 1, ColorA: 1,

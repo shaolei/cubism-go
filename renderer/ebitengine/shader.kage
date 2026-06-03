@@ -20,7 +20,6 @@ var U_debug float // 0=normal, 1=show clipCoord, 2=show finalColor.a only
 // 绘制目标表面尺寸（用于混合模式坐标转像素坐标）
 var USurfaceSize vec2
 
-
 // Vertex 着色器
 // Ebiten 始终使用内置 __vertex 作为入口点，用户定义的 Vertex 函数不会被调用
 // 遮罩 UV 和混合坐标在 CPU 端预计算，通过 Custom0/Custom1/Custom2/Custom3 传递
@@ -59,10 +58,10 @@ func clipColor(rgb vec3) vec3 {
 	minv := getMin(rgb)
 	out := rgb
 	if minv < 0.0 {
-		out = l + (out - l) * l / (l - minv)
+		out = l + (out-l)*l/(l-minv)
 	}
 	if maxv > 1.0 {
-		out = l + (out - l) * (1.0 - l) / (maxv - l)
+		out = l + (out-l)*(1.0-l)/(maxv-l)
 	}
 	return out
 }
@@ -99,11 +98,11 @@ func setSaturation(rgb vec3, targetSat float) vec3 {
 	return vec3(outMin, outMed, outMax)
 }
 
-func colorBlendNormal(src, dst vec3) vec3    { return src }
-func colorBlendAdd(src, dst vec3) vec3       { return min(src+dst, 1.0) }
-func colorBlendAddGlow(src, dst vec3) vec3   { return src + dst }
-func colorBlendDarken(src, dst vec3) vec3    { return min(src, dst) }
-func colorBlendMultiply(src, dst vec3) vec3  { return src * dst }
+func colorBlendNormal(src, dst vec3) vec3   { return src }
+func colorBlendAdd(src, dst vec3) vec3      { return min(src+dst, 1.0) }
+func colorBlendAddGlow(src, dst vec3) vec3  { return src + dst }
+func colorBlendDarken(src, dst vec3) vec3   { return min(src, dst) }
+func colorBlendMultiply(src, dst vec3) vec3 { return src * dst }
 func colorBlendColorBurn(src, dst vec3) vec3 {
 	result := vec3(0.0)
 	for i := 0; i < 3; i++ {
@@ -223,7 +222,7 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 
 	// 2. 乘算色/屏幕色（使用 Premultiplied Alpha 版本，与官方 SDK 一致）
 	texColor.rgb = texColor.rgb * U_multiplyColor.rgb
-	texColor.rgb = (texColor.rgb + U_screenColor.rgb * texColor.a) - (texColor.rgb * U_screenColor.rgb)
+	texColor.rgb = (texColor.rgb + U_screenColor.rgb*texColor.a) - (texColor.rgb * U_screenColor.rgb)
 
 	// 3. 基础色（包含 opacity）
 	finalColor := texColor * U_baseColor
@@ -234,7 +233,7 @@ func Fragment(dstPos vec4, srcPos vec2, color vec4, custom vec4) vec4 {
 		maskSize := imageSrc1Size()
 		inMaskBounds := step(0.0, clipCoord.x) * step(0.0, clipCoord.y) *
 			step(clipCoord.x, maskSize.x) * step(clipCoord.y, maskSize.y)
-		maskSampleCoord := imageSrc0Origin() + clipCoord*imageSrc0Size()/maskSize
+		maskSampleCoord := imageSrc0Origin() + clipCoord
 		maskVal = (1.0 - imageSrc1UnsafeAt(maskSampleCoord).a) * inMaskBounds
 		if U_invertMask > 0.5 {
 			maskVal = 1.0 - maskVal
