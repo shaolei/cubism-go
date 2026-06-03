@@ -20,6 +20,17 @@ import (
 // 当纹理已经是预乘格式时，应设为 true 以获得正确的混合效果
 var PremultipliedAlpha = true
 
+// MaxRenderTargetSize limits the longest edge of internal render targets.
+// Cubism 5.3 PRO models can have very large canvases and many offscreens; using
+// the raw moc canvas size for every Ebiten Image can create multi-GB targets.
+// Set to 0 to disable the limit.
+var MaxRenderTargetSize = 2048
+
+// MaxMaskBufferSize limits per-context mask images. Set to 0 to disable.
+// The default keeps the original texture-sized masks to preserve fine clipping
+// details around eyes and eyelids.
+var MaxMaskBufferSize = 0
+
 var whiteTex1x1 *ebiten.Image
 
 func getWhiteTex() *ebiten.Image {
@@ -28,6 +39,35 @@ func getWhiteTex() *ebiten.Image {
 		whiteTex1x1.Fill(color.RGBA{255, 255, 255, 255})
 	}
 	return whiteTex1x1
+}
+
+func limitedRenderTargetSize(width, height int) (int, int) {
+	if width < 1 {
+		width = 1
+	}
+	if height < 1 {
+		height = 1
+	}
+	if MaxRenderTargetSize <= 0 {
+		return width, height
+	}
+	longest := width
+	if height > longest {
+		longest = height
+	}
+	if longest <= MaxRenderTargetSize {
+		return width, height
+	}
+	scale := float64(MaxRenderTargetSize) / float64(longest)
+	w := int(float64(width)*scale + 0.5)
+	h := int(float64(height)*scale + 0.5)
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	return w, h
 }
 
 //go:embed shader.kage
@@ -95,10 +135,11 @@ func NewRenderer(model *cubism.Model) (r *Renderer, err error) {
 		return nil, err
 	}
 
+	renderW, renderH := limitedRenderTargetSize(int(size.X), int(size.Y))
 	r = &Renderer{
-		fb:                ebiten.NewImage(int(size.X), int(size.Y)),
-		mb:                ebiten.NewImage(int(size.X), int(size.Y)),
-		surface:           ebiten.NewImage(int(size.X), int(size.Y)),
+		fb:                ebiten.NewImage(renderW, renderH),
+		mb:                ebiten.NewImage(renderW, renderH),
+		surface:           ebiten.NewImage(renderW, renderH),
 		textureMap:        m,
 		model:             model,
 		shader:            shader,
@@ -119,6 +160,9 @@ func NewRenderer(model *cubism.Model) (r *Renderer, err error) {
 			break
 		}
 	}
+	if MaxMaskBufferSize > 0 && maskBufferSize > MaxMaskBufferSize {
+		maskBufferSize = MaxMaskBufferSize
+	}
 
 	r.drawableClippingManager = NewClippingManager()
 	r.drawableClippingManager.SetMaskBufferSize(maskBufferSize)
@@ -138,7 +182,7 @@ func NewRenderer(model *cubism.Model) (r *Renderer, err error) {
 	// 初始化高精度遮罩计算（首次加载时调用一次）
 	// Ebiten 使用 OpenGL 后端，对应官方 OpenGL 渲染器，isRightHanded 传 false
 	r.drawableClippingManager.SetupMatrixForHighPrecision(model.GetCubismModel(), model.GetDrawables(), false, ObjectTypeDrawable, nil, ppu)
-	r.offscreenClippingManager.SetupMatrixForHighPrecision(model.GetCubismModel(), model.GetDrawables(), false, ObjectTypeOffscreen, nil, ppu)
+	r.offscreenClippingManager.SetupMatrixForHighPrecision(model.GetCubismModel(), model.GetDrawables(), false, ObjectTypeOffscreen, r.mvpMatrix, ppu)
 
 	return r, nil
 }
@@ -209,7 +253,7 @@ func (r *Renderer) Update() error {
 		r.drawableClippingManager.SetupMatrixForHighPrecision(r.model.GetCubismModel(), r.drawables, false, ObjectTypeDrawable, nil, r.ppu)
 	}
 	if len(r.offscreenClippingManager.GetClippingContextListForMask()) > 0 {
-		r.offscreenClippingManager.SetupMatrixForHighPrecision(r.model.GetCubismModel(), r.drawables, false, ObjectTypeOffscreen, nil, r.ppu)
+		r.offscreenClippingManager.SetupMatrixForHighPrecision(r.model.GetCubismModel(), r.drawables, false, ObjectTypeOffscreen, r.mvpMatrix, r.ppu)
 	}
 
 	// Build mask shapes before the main pass so later shader draws can sample them.
@@ -484,7 +528,7 @@ func (r *Renderer) renderDrawableMesh(index int, clipCtx *ClippingContext) {
 	surfaceH := float32(r.surface.Bounds().Dy())
 
 	uniforms := map[string]interface{}{
-		"U_baseColor":     []float32{1, 1, 1, d.Opacity},
+		"U_baseColor":     []float32{d.Opacity, d.Opacity, d.Opacity, d.Opacity},
 		"U_multiplyColor": d.MultiplyColor[:],
 		"U_screenColor":   d.ScreenColor[:],
 		"U_hasMask":       float32(0),
@@ -550,10 +594,9 @@ func (r *Renderer) addOffscreen(offscreenIndex int) {
 		rt.OffscreenIndex = offscreenIndex
 	}
 
-	oldOffscreen := r.currentOffscreen
 	var oldFBO *ebiten.Image
-	if oldOffscreen != nil {
-		if oldRT := r.offscreenTextures[oldOffscreen.Index]; oldRT != nil {
+	if offscreen.ParentOffscreen != nil {
+		if oldRT := r.offscreenTextures[offscreen.ParentOffscreen.Index]; oldRT != nil {
 			oldFBO = oldRT.Image
 		}
 	}
@@ -696,7 +739,7 @@ func (r *Renderer) renderOffscreenMesh(offscreen *offscreen.Offscreen, clipCtx *
 	targetH := float32(target.Bounds().Dy())
 
 	uniforms := map[string]interface{}{
-		"U_baseColor":     []float32{1, 1, 1, offscreen.Opacity},
+		"U_baseColor":     []float32{offscreen.Opacity, offscreen.Opacity, offscreen.Opacity, offscreen.Opacity},
 		"U_multiplyColor": offscreen.MultiplyColor[:],
 		"U_screenColor":   offscreen.ScreenColor[:],
 		"U_hasMask":       float32(0),

@@ -112,6 +112,7 @@ func (m *Model) GetOffscreens() []offscreen.Offscreen {
 	result := make([]offscreen.Offscreen, len(infos))
 	for i, info := range infos {
 		result[i] = offscreen.Offscreen{
+			Index:           info.Index,
 			OwnerPartIndex:  info.OwnerPartIndex,
 			Masks:           info.Masks,
 			BlendMode:       info.BlendMode,
